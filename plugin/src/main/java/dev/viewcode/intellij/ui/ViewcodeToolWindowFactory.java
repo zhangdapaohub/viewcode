@@ -35,10 +35,20 @@ import java.io.IOException;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
 public final class ViewcodeToolWindowFactory implements ToolWindowFactory {
     private static final Logger LOG = Logger.getInstance(ViewcodeToolWindowFactory.class);
     private static final Gson GSON = new Gson();
+    private final Supplier<JBCefBrowser> browserFactory;
+
+    public ViewcodeToolWindowFactory() {
+        this(() -> JBCefBrowser.createBuilder().setCreateImmediately(false).build());
+    }
+
+    ViewcodeToolWindowFactory(Supplier<JBCefBrowser> browserFactory) {
+        this.browserFactory = browserFactory;
+    }
 
     @Override
     public void createToolWindowContent(@NotNull Project project, @NotNull ToolWindow toolWindow) {
@@ -48,9 +58,8 @@ public final class ViewcodeToolWindowFactory implements ToolWindowFactory {
             toolWindow.getContentManager().addContent(ContentFactory.getInstance().createContent(label, "", false));
             return;
         }
-        JBCefBrowser browser = new JBCefBrowser();
+        JBCefBrowser browser = browserFactory.get();
         Content content = ContentFactory.getInstance().createContent(browser.getComponent(), "", false);
-        toolWindow.getContentManager().addContent(content);
         browser.getComponent().setBorder(JBUI.Borders.empty());
 
         JBCefJSQuery query = JBCefJSQuery.create((JBCefBrowserBase) browser);
@@ -98,6 +107,8 @@ public final class ViewcodeToolWindowFactory implements ToolWindowFactory {
             }
         }, browser.getCefBrowser());
 
+        // Register the query and load callbacks before Swing can realize Chromium.
+        toolWindow.getContentManager().addContent(content);
         try {
             browser.loadHTML(bundledPage());
         } catch (IOException exception) {
