@@ -10,7 +10,6 @@ import com.intellij.openapi.fileEditor.OpenFileDescriptor;
 import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.progress.ProcessCanceledException;
 import com.intellij.openapi.progress.Task;
-import com.intellij.openapi.project.DumbService;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.VirtualFile;
@@ -22,7 +21,6 @@ import com.intellij.ui.content.ContentFactory;
 import com.intellij.ui.jcef.JBCefBrowser;
 import com.intellij.ui.jcef.JBCefApp;
 import com.intellij.ui.jcef.JBCefBrowserBase;
-import com.intellij.psi.PsiDocumentManager;
 import com.intellij.psi.search.FilenameIndex;
 import com.intellij.psi.search.GlobalSearchScope;
 import com.intellij.ui.jcef.JBCefJSQuery;
@@ -38,6 +36,7 @@ import java.io.IOException;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 public final class ViewcodeToolWindowFactory implements ToolWindowFactory {
@@ -68,8 +67,13 @@ public final class ViewcodeToolWindowFactory implements ToolWindowFactory {
         JBCefJSQuery query = JBCefJSQuery.create((JBCefBrowserBase) browser);
         AtomicBoolean disposed = new AtomicBoolean(false);
         AtomicBoolean analyzing = new AtomicBoolean(false);
+        AtomicBoolean cancelRequested = new AtomicBoolean(false);
+        AtomicReference<ProgressIndicator> currentTask = new AtomicReference<>();
         content.setDisposer(() -> {
             disposed.set(true);
+            cancelRequested.set(true);
+            ProgressIndicator running = currentTask.get();
+            if (running != null) running.cancel();
             Disposer.dispose(query);
             Disposer.dispose(browser);
         });
@@ -88,7 +92,12 @@ public final class ViewcodeToolWindowFactory implements ToolWindowFactory {
                             init.put("projectPath", project.getBasePath());
                             post(browser, init);
                         }
-                        case "analyze" -> analyze(project, browser, disposed, analyzing);
+                        case "analyze" -> analyze(project, browser, disposed, analyzing, cancelRequested, currentTask);
+                        case "cancel" -> {
+                            cancelRequested.set(true);
+                            ProgressIndicator running = currentTask.get();
+                            if (running != null) running.cancel();
+                        }
                         case "openSource" -> openSource(project, message);
                         default -> LOG.debug("Unknown Viewcode UI message: " + type);
                     }
@@ -120,33 +129,47 @@ public final class ViewcodeToolWindowFactory implements ToolWindowFactory {
         }
     }
 
-    private void analyze(Project project, JBCefBrowser browser, AtomicBoolean disposed, AtomicBoolean analyzing) {
+    private void analyze(Project project, JBCefBrowser browser, AtomicBoolean disposed, AtomicBoolean analyzing,
+                         AtomicBoolean cancelRequested, AtomicReference<ProgressIndicator> currentTask) {
         if (!analyzing.compareAndSet(false, true)) return;
-        PsiDocumentManager.getInstance(project).commitAllDocuments();
-        new Task.Backgroundable(project, "Analyzing Java source call graph", false) {
+        cancelRequested.set(false);
+        new Task.Backgroundable(project, "Analyzing Java source call graph", true) {
             @Override
             public void run(@NotNull ProgressIndicator indicator) {
+                currentTask.set(indicator);
+                if (cancelRequested.get() || disposed.get()) indicator.cancel();
+                long[] lastUpdate = {0};
                 try {
-                    DumbService.getInstance(project).waitForSmartMode();
-                    ProjectGraph graph = new GraphAnalyzer(project).analyze(indicator);
-                    Map<String, Object> result = new HashMap<>();
-                    result.put("type", "analysis");
-                    result.put("graph", graph);
-                    ApplicationManager.getApplication().invokeLater(() -> {
-                        if (!disposed.get() && !project.isDisposed()) post(browser, result);
-                    });
+                    indicator.checkCanceled();
+                    ProjectGraph graph = new GraphAnalyzer(project, message -> {
+                        indicator.checkCanceled();
+                        indicator.setText2(message);
+                        long now = System.nanoTime();
+                        if (now - lastUpdate[0] >= 250_000_000L) {
+                            lastUpdate[0] = now;
+                            post(browser, Map.of("type", "progress", "message", message));
+                        }
+                    }).analyze(indicator);
+                    indicator.checkCanceled();
+                    if (!disposed.get() && !project.isDisposed()) post(browser, Map.of("type", "analysis", "graph", graph));
                 } catch (ProcessCanceledException cancelled) {
                     throw cancelled;
                 } catch (Exception exception) {
                     LOG.warn("Java call graph analysis failed", exception);
-                    ApplicationManager.getApplication().invokeLater(() -> {
-                        if (!disposed.get() && !project.isDisposed()) {
-                            post(browser, Map.of("type", "error", "message", friendlyMessage(exception)));
-                        }
-                    });
+                    if (!disposed.get() && !project.isDisposed()) post(browser, Map.of("type", "error", "message", friendlyMessage(exception)));
                 } finally {
-                    analyzing.set(false);
+                    currentTask.compareAndSet(indicator, null);
                 }
+            }
+
+            @Override
+            public void onCancel() {
+                if (!disposed.get() && !project.isDisposed()) post(browser, Map.of("type", "cancelled"));
+            }
+
+            @Override
+            public void onFinished() {
+                analyzing.set(false);
             }
         }.queue();
     }
@@ -168,10 +191,14 @@ public final class ViewcodeToolWindowFactory implements ToolWindowFactory {
     }
 
     private void post(JBCefBrowser browser, Object payload) {
+        // Large graph JSON is serialized on the analysis thread, never on EDT.
         String encodedJson = GSON.toJson(GSON.toJson(payload));
-        browser.getCefBrowser().executeJavaScript(
-                "window.viewcodeReceive && window.viewcodeReceive(JSON.parse(" + encodedJson + "));",
-                browser.getCefBrowser().getURL(), 0);
+        ApplicationManager.getApplication().invokeLater(() -> {
+            if (browser.isDisposed()) return;
+            browser.getCefBrowser().executeJavaScript(
+                    "window.viewcodeReceive && window.viewcodeReceive(JSON.parse(" + encodedJson + "));",
+                    browser.getCefBrowser().getURL(), 0);
+        });
     }
 
     private String bundledPage() throws IOException {

@@ -51,7 +51,11 @@ public class JcefBridgeTest extends LightJavaCodeInsightFixtureTestCase5 {
         while (System.nanoTime() < deadline) {
             browser.getCefBrowser().executeJavaScript("""
                 (() => {
-                  if (!document.querySelector('.vc-class')) return;
+                  if (!document.querySelector('.vc-class')) {
+                    const start = Array.from(document.querySelectorAll('button')).find(b => b.textContent === '开始分析');
+                    if (start) start.click();
+                    return;
+                  }
                   for (const name of ['展开 Service', '展开 Repository', '展开 create()']) {
                     const button = Array.from(document.querySelectorAll('button')).find(b => b.getAttribute('aria-label') === name);
                     if (button) { button.click(); return; }

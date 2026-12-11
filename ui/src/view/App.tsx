@@ -31,6 +31,7 @@ function AppContent() {
   const [analysisState, setAnalysisState] = useState<"idle" | "working" | "ready" | "error">("idle");
   const [error, setError] = useState("");
   const [darkMode, setDarkMode] = useState(true);
+  const [progress, setProgress] = useState("");
   const toggleClass = useCallback((id: string) => {
     setExpandedClasses((current) => {
       const next = new Set(current);
@@ -73,6 +74,7 @@ function AppContent() {
   const analyze = useCallback(() => {
     setAnalysisState("working");
     setError("");
+    setProgress("等待索引，准备分析…");
     window.viewcodeSendToHost?.({ type: "analyze" });
   }, []);
 
@@ -81,16 +83,21 @@ function AppContent() {
       if (message.type === "init") {
         setProjectName(message.projectName || "Viewcode");
         setProjectPath(message.projectPath || "");
-        analyze();
+        setAnalysisState("idle");
       } else if (message.type === "analysis" && message.graph) {
         setGraph(message.graph);
         setProjectName(message.graph.projectName || "Viewcode");
         setProjectPath(message.graph.projectPath || "");
-        setSelectedRoot(message.graph.entryClassIds.length === 1 ? message.graph.entryClassIds[0] : "all");
+        setSelectedRoot(message.graph.entryClassIds[0] || "all");
         setExpandedClasses(new Set());
         setOpenMethods(new Set());
         setSelectedMethod(null);
         setAnalysisState("ready");
+      } else if (message.type === "progress") {
+        setProgress(message.message || "正在解析源码");
+      } else if (message.type === "cancelled") {
+        setAnalysisState("idle");
+        setProgress("已取消分析");
       } else if (message.type === "error") {
         setError(message.message || "分析失败");
         setAnalysisState("error");
@@ -126,6 +133,7 @@ function AppContent() {
           <button type="button" className="vc-action-button subtle" onClick={() => { setExpandedClasses(new Set()); setOpenMethods(new Set()); setSelectedMethod(null); }}>
             全部收起
           </button>
+          {analysisState === "working" && <button type="button" className="vc-action-button" onClick={() => window.viewcodeSendToHost?.({ type: "cancel" })}>取消分析</button>}
           <button type="button" className="vc-action-button primary" onClick={analyze} disabled={analysisState === "working"}>
             <span className={`vc-scan-icon ${analysisState === "working" ? "spinning" : ""}`}>↻</span>
             {analysisState === "working" ? "正在分析" : "重新扫描"}
@@ -158,7 +166,7 @@ function AppContent() {
           {analysisState === "error" ? (
             <div className="vc-empty-state"><div className="vc-empty-glyph">!</div><h2>分析未完成</h2><p>{error}</p><button className="vc-action-button primary" type="button" onClick={analyze}>重试分析</button></div>
           ) : analysisState === "working" && !graph ? (
-            <div className="vc-empty-state"><div className="vc-loader" /><h2>正在读取 Java 源码</h2><p>解析方法调用、接口入口和源码位置。分析仅在本机执行。</p></div>
+            <div className="vc-empty-state"><div className="vc-loader" /><h2>正在读取 Java 源码</h2><p>{progress}</p></div>
           ) : graph && visible.nodes.length === 0 ? (
             <div className="vc-empty-state"><div className="vc-empty-glyph">⌁</div><h2>未找到可视化入口</h2><p>项目中没有识别到可达的 Java 方法。检查源码根目录或 Java 索引状态。</p><button className="vc-action-button primary" type="button" onClick={analyze}>重新扫描</button></div>
           ) : graph ? (
@@ -197,7 +205,7 @@ function AppContent() {
               {graph.diagnostics.length > 0 && <div className="vc-diagnostics" title={graph.diagnostics.join("\n")}>ⓘ {graph.diagnostics.length} 条分析提示</div>}
             </ReactFlow>
           ) : (
-            <div className="vc-empty-state"><div className="vc-empty-glyph">⌘</div><h2>Java 调用图</h2><p>扫描项目源码后，查看入口、服务调用以及方法内的调用步骤。</p><button className="vc-action-button primary" type="button" onClick={analyze}>开始分析</button></div>
+            <div className="vc-empty-state"><div className="vc-empty-glyph">⌘</div><h2>Java 调用图</h2><p>{progress || "点击开始分析后读取源码；默认显示第一个入口，可切换其他入口。"}</p><button className="vc-action-button primary" type="button" onClick={analyze}>开始分析</button></div>
           )}
         </div>
       </section>

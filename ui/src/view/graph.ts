@@ -3,8 +3,10 @@ import type { CallSite, GraphClass, GraphMethod, ProjectGraph } from "../types";
 import type { ClassNodeData } from "./ClassNode";
 import { layoutGraph } from "./layout";
 
-const MAX_VISIBLE_CLASSES = 420;
-const MAX_VISIBLE_METHODS = 5_000;
+const MAX_VISIBLE_CLASSES = 120;
+const MAX_VISIBLE_METHODS = 1_200;
+const MAX_LINKS = 800;
+const MAX_EDGES = 240;
 
 interface CallLink {
   sourceClassId: string;
@@ -33,16 +35,25 @@ export function buildVisibleGraph(
   const reachableMethods = new Set<string>();
   const reachableLinks: CallLink[] = [];
   const queue: Array<{ classId: string; method: GraphMethod; depth: number }> = [];
+  let truncated = false;
+  const admit = (classId: string, methodId: string) => {
+    if ((!reachableClasses.has(classId) && reachableClasses.size >= MAX_VISIBLE_CLASSES)
+      || (!reachableMethods.has(methodId) && reachableMethods.size >= MAX_VISIBLE_METHODS)) {
+      truncated = true;
+      return false;
+    }
+    reachableClasses.add(classId);
+    return true;
+  };
   for (const rootId of roots) {
     const root = classById.get(rootId);
     if (!root) continue;
-    reachableClasses.add(rootId);
     const rootMethodIds = root.entryMethodIds.length
       ? root.entryMethodIds
       : root.methods.filter((method) => method.publicMethod).map((method) => method.id);
     for (const methodId of rootMethodIds) {
       const target = methodById.get(methodId);
-      if (target && !reachableMethods.has(methodId)) {
+      if (target && !reachableMethods.has(methodId) && admit(rootId, methodId)) {
         reachableMethods.add(methodId);
         queue.push({ classId: rootId, method: target.method, depth: 0 });
       }
@@ -53,20 +64,22 @@ export function buildVisibleGraph(
   // reveal that whole method's outbound source calls as well.
   for (const methodId of openMethods) {
     const source = methodById.get(methodId);
-    if (!source || reachableMethods.has(methodId)) continue;
+    if (!source || reachableMethods.has(methodId) || !admit(source.graphClass.id, methodId)) continue;
     reachableClasses.add(source.graphClass.id);
     reachableMethods.add(methodId);
     queue.push({ classId: source.graphClass.id, method: source.method, depth: 0 });
   }
 
   let cursor = 0;
-  for (; cursor < queue.length && reachableClasses.size < MAX_VISIBLE_CLASSES && reachableMethods.size < MAX_VISIBLE_METHODS; cursor++) {
+  for (; cursor < queue.length && reachableLinks.length < MAX_LINKS; cursor++) {
     const current = queue[cursor];
     reachableClasses.add(current.classId);
     for (const call of current.method.calls) {
       const target = call.targetMethodId ? methodById.get(call.targetMethodId) : undefined;
       if (!target) continue;
       const targetClassId = target.graphClass.id;
+      if (!admit(targetClassId, target.method.id)) continue;
+      if (reachableLinks.length >= MAX_LINKS) { truncated = true; break; }
       reachableLinks.push({ sourceClassId: current.classId, sourceMethod: current.method, call });
       reachableClasses.add(targetClassId);
       if (!reachableMethods.has(target.method.id)) {
@@ -75,7 +88,7 @@ export function buildVisibleGraph(
       }
     }
   }
-  const traversalOverflow = cursor < queue.length;
+  truncated ||= cursor < queue.length;
 
   const incomingCalls = new Map<string, CallLink[]>();
   for (const graphClass of graph.classes) {
@@ -109,6 +122,8 @@ export function buildVisibleGraph(
     for (const link of incomingCalls.get(methodId) ?? []) {
       if (reachableMethods.has(link.sourceMethod.id)) continue;
       if (!classById.has(link.sourceClassId)) continue;
+      if ((!visibleClasses.has(link.sourceClassId) && visibleClasses.size >= MAX_VISIBLE_CLASSES)
+        || reachableLinks.length + contextLinks.length >= MAX_LINKS) { truncated = true; continue; }
       contextLinks.push({ ...link, context: true });
       visibleClasses.add(link.sourceClassId);
       const methods = methodsByClass.get(link.sourceClassId);
@@ -205,6 +220,7 @@ export function buildVisibleGraph(
   }
 
   for (const [id, items] of grouped) {
+    if (edges.length >= MAX_EDGES) { truncated = true; break; }
     const first = items[0];
     const target = first.call.targetMethodId ? methodById.get(first.call.targetMethodId) : undefined;
     if (!target) continue;
@@ -233,5 +249,5 @@ export function buildVisibleGraph(
       data: { callCount: items.length, line: first.call.line, file: first.sourceMethod.file },
     });
   }
-  return { ...layoutGraph(nodes, edges), overflow: traversalOverflow ? 1 : 0 };
+  return { ...layoutGraph(nodes, edges), overflow: truncated ? 1 : 0 };
 }
