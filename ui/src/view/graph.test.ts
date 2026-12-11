@@ -27,6 +27,16 @@ describe('hierarchical source projection',()=>{
   expect(edge.targetHandle).toBe('method:save');
   expect(result.nodes.find(n=>n.id==='Repository')!.data.methods[0].calls).toHaveLength(0);
  });
+ it('reveals other outbound calls when opening a shared caller method',()=>{
+  graph.classes.push(cls('Audit',[method('audit')]));
+  graph.classes[3].methods[0].calls.push(call('audit-row','audit','Audit'));
+  const closed=project();
+  expect(closed.nodes.some(n=>n.id==='Audit')).toBe(false);
+  const opened=project(['Job','Audit'],['batch']);
+  expect(opened.edges.some(e=>e.source==='Job'&&e.target==='Audit'&&e.sourceHandle==='call:audit-row')).toBe(true);
+  graph.classes.pop();
+  graph.classes[3].methods[0].calls.pop();
+ });
  it('returns aggregate class edges after collapsing and terminates recursive graphs',()=>{
   graph.classes[1].methods[1].calls=[call('recurse','createOrder','Service')];
   const result=project();

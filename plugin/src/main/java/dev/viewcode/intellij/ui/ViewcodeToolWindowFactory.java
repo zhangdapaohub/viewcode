@@ -4,6 +4,7 @@ import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.fileEditor.OpenFileDescriptor;
 import com.intellij.openapi.progress.ProgressIndicator;
@@ -22,6 +23,8 @@ import com.intellij.ui.jcef.JBCefBrowser;
 import com.intellij.ui.jcef.JBCefApp;
 import com.intellij.ui.jcef.JBCefBrowserBase;
 import com.intellij.psi.PsiDocumentManager;
+import com.intellij.psi.search.FilenameIndex;
+import com.intellij.psi.search.GlobalSearchScope;
 import com.intellij.ui.jcef.JBCefJSQuery;
 import com.intellij.util.ui.JBUI;
 import dev.viewcode.intellij.graph.GraphAnalyzer;
@@ -152,7 +155,15 @@ public final class ViewcodeToolWindowFactory implements ToolWindowFactory {
         if (!message.has("file") || !message.has("line")) return;
         String path = message.get("file").getAsString();
         int line = Math.max(1, message.get("line").getAsInt());
-        VirtualFile file = LocalFileSystem.getInstance().findFileByPath(path);
+        VirtualFile file = ReadAction.compute(() -> {
+            VirtualFile local = LocalFileSystem.getInstance().findFileByPath(path);
+            if (local != null) return local;
+            // Indexed projects can also use non-local VFS roots (including
+            // IntelliJ's source fixtures). Keep the exact path, never guess by name.
+            String name = path.substring(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
+            return FilenameIndex.getVirtualFilesByName(name, GlobalSearchScope.projectScope(project)).stream()
+                    .filter(candidate -> candidate.getPath().equals(path)).findFirst().orElse(null);
+        });
         if (file != null && file.isValid()) new OpenFileDescriptor(project, file, line - 1, 0).navigate(true);
     }
 
