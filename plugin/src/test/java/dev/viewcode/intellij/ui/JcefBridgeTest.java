@@ -9,6 +9,8 @@ import com.intellij.ui.jcef.JBCefBrowser;
 import com.intellij.ui.jcef.JBCefBrowserBase;
 import com.intellij.ui.jcef.JBCefJSQuery;
 import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.fileEditor.FileEditorManager;
+import com.intellij.openapi.fileEditor.FileDocumentManager;
 import org.junit.jupiter.api.Test;
 import java.lang.reflect.Proxy;
 import java.util.concurrent.atomic.AtomicReference;
@@ -55,6 +57,7 @@ public class JcefBridgeTest extends LightJavaCodeInsightFixtureTestCase5 {
                     if (button) { button.click(); return; }
                   }
                   if (!document.querySelector('.vc-call-name')) return;
+                  document.querySelector('.vc-call-name').click();
                 """ + query.inject("JSON.stringify({nodes:document.querySelectorAll('.vc-class').length,calls:Array.from(document.querySelectorAll('.vc-call-name')).map(e=>e.textContent),leaf:!Array.from(document.querySelectorAll('button')).some(b=>b.getAttribute('aria-label')==='展开 save()')})") + "; })();", "", 0);
             ApplicationManager.getApplication().invokeAndWait(() -> {});
             if (result.get() != null) break;
@@ -63,6 +66,18 @@ public class JcefBridgeTest extends LightJavaCodeInsightFixtureTestCase5 {
         assertNotNull(result.get(), "JCEF did not render source graph; URL=" + browser.getCefBrowser().getURL());
         assertTrue(result.get().contains("repo.save()"), result.get());
         assertTrue(result.get().contains("\"leaf\":true"), result.get());
+        AtomicReference<String> openedFile = new AtomicReference<>();
+        for (int attempt = 0; attempt < 50 && openedFile.get() == null; attempt++) {
+            ApplicationManager.getApplication().invokeAndWait(() -> {
+                var editor = FileEditorManager.getInstance(getFixture().getProject()).getSelectedTextEditor();
+                if (editor != null) {
+                    var file = FileDocumentManager.getInstance().getFile(editor.getDocument());
+                    if (file != null) openedFile.set(file.getName());
+                }
+            });
+            if (openedFile.get() == null) Thread.sleep(100);
+        }
+        assertEquals("Service.java", openedFile.get(), "Clicking the call row must navigate through the real host bridge");
         java.nio.file.Files.writeString(java.nio.file.Path.of("build/verification/jcef-bridge.json"), result.get());
     }
 }

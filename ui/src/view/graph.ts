@@ -49,6 +49,16 @@ export function buildVisibleGraph(
     }
   }
 
+  // Additional callers enter as context. Opening one of their methods must
+  // reveal that whole method's outbound source calls as well.
+  for (const methodId of openMethods) {
+    const source = methodById.get(methodId);
+    if (!source || reachableMethods.has(methodId)) continue;
+    reachableClasses.add(source.graphClass.id);
+    reachableMethods.add(methodId);
+    queue.push({ classId: source.graphClass.id, method: source.method, depth: 0 });
+  }
+
   let cursor = 0;
   for (; cursor < queue.length && reachableClasses.size < MAX_VISIBLE_CLASSES && reachableMethods.size < MAX_VISIBLE_METHODS; cursor++) {
     const current = queue[cursor];
