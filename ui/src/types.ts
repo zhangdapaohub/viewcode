@@ -4,6 +4,16 @@ export interface LoopContext {
   id: string;
   kind: "for" | "while" | "do";
   header: string;
+  startOffset?: number;
+  line: number;
+  endLine: number;
+}
+
+export interface BranchContext {
+  id: string;
+  kind: "if" | "else";
+  header: string;
+  startOffset: number;
   line: number;
   endLine: number;
 }
@@ -17,6 +27,7 @@ export interface CallSite {
   order: number;
   line: number;
   branch?: string | null;
+  branches?: BranchContext[];
   loops?: LoopContext[];
   noiseReason?: string | null;
   targetMethodId?: string | null;

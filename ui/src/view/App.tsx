@@ -34,11 +34,11 @@ function AppContent() {
   const [analysisState, setAnalysisState] = useState<"idle" | "working" | "ready" | "error">("idle");
   const [error, setError] = useState("");
   const [darkMode, setDarkMode] = useState(true);
-  const [hideNoise, setHideNoise] = useState(true);
   const [focus, setFocus] = useState<GraphFocus | null>(null);
   const [progress, setProgress] = useState("");
   const fittedGraph = useRef<ProjectGraph | null>(null);
   const layoutAnchor = useRef<string | null>(null);
+  const draggedPositions = useRef(new Map<string, { x: number; y: number }>());
   const setFocusTarget = useCallback((target: GraphFocus) => {
     setFocus(target);
     const owner = graph?.classes.find(item => target.kind === "class" ? item.id === target.id : item.methods.some(method => method.id === target.id));
@@ -75,7 +75,7 @@ function AppContent() {
   const jumpToSource = useCallback((file: string, line: number) => {
     window.viewcodeSendToHost?.({ type: "openSource", file, line });
   }, []);
-  const filteredGraph = useMemo(() => graph ? filterNoise(graph, hideNoise) : null, [graph, hideNoise]);
+  const filteredGraph = useMemo(() => graph ? filterNoise(graph, true) : null, [graph]);
   const visible = useMemo(() => filteredGraph ? buildVisibleGraph(
     filteredGraph, selectedRoot, expandedClasses, openMethods, toggleClass, toggleMethod, jumpToSource,
     { focus, onFocus: setFocusTarget },
@@ -83,18 +83,26 @@ function AppContent() {
   [filteredGraph, selectedRoot, expandedClasses, openMethods, toggleClass, toggleMethod, jumpToSource, focus, setFocusTarget]);
   const [nodes, setNodes, onNodesChange] = useNodesState<Node<ClassNodeData>>(visible.nodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>(visible.edges);
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   useEffect(() => {
     const anchor = layoutAnchor.current;
     layoutAnchor.current = null;
     setNodes(current => {
       const previous = current.find(node => node.id === anchor);
       const next = visible.nodes.find(node => node.id === anchor);
-      if (!previous || !next) return visible.nodes;
-      const delta = { x: previous.position.x - next.position.x, y: previous.position.y - next.position.y };
-      return visible.nodes.map(node => ({ ...node, position: { x: node.position.x + delta.x, y: node.position.y + delta.y } }));
+      const delta = previous && next
+        ? { x: previous.position.x - next.position.x, y: previous.position.y - next.position.y }
+        : { x: 0, y: 0 };
+      return visible.nodes.map(node => {
+        const dragged = draggedPositions.current.get(node.id);
+        return {
+          ...node,
+          position: dragged ?? { x: node.position.x + delta.x, y: node.position.y + delta.y },
+        };
+      });
     });
-    setEdges(visible.edges);
-  }, [visible.nodes, visible.edges, setNodes, setEdges]);
+    setEdges(visible.edges.map(edge => ({ ...edge, selected: edge.id === selectedEdgeId })));
+  }, [visible.nodes, visible.edges, selectedEdgeId, setNodes, setEdges]);
   useEffect(() => {
     if (!graph || fittedGraph.current === graph) return;
     fittedGraph.current = graph;
@@ -112,6 +120,8 @@ function AppContent() {
 
   const clearGraph = useCallback(() => {
     layoutAnchor.current = null;
+    draggedPositions.current.clear();
+    setSelectedEdgeId(null);
     setFocus(null);
     setGraph(null);
     setSelectedRoot("all");
@@ -137,6 +147,8 @@ function AppContent() {
         setAnalysisState("idle");
       } else if (message.type === "analysis" && message.graph) {
         layoutAnchor.current = null;
+        draggedPositions.current.clear();
+        setSelectedEdgeId(null);
         setFocus(null);
         setGraph(message.graph);
         setProjectName(message.graph.projectName || "Viewcode");
@@ -186,7 +198,6 @@ function AppContent() {
           <button type="button" className="vc-action-button subtle" onClick={() => { layoutAnchor.current = null; setExpandedClasses(new Set()); setOpenMethods(new Set()); setSelectedMethod(null); setFocus(null); }}>
             全部收起
           </button>
-          {focus && <button type="button" className="vc-action-button" onClick={() => setFocus(null)}>退出聚焦</button>}
           {analysisState === "working" && <button type="button" className="vc-action-button" onClick={() => window.viewcodeSendToHost?.({ type: "cancel" })}>取消分析</button>}
           <button type="button" className="vc-action-button primary" onClick={analyze} disabled={analysisState === "working" || !selectedModule}>
             <span className={`vc-scan-icon ${analysisState === "working" ? "spinning" : ""}`}>↻</span>
@@ -217,12 +228,10 @@ function AppContent() {
               {entryOptions.map((item) => <option key={item.id} value={item.id}>{item.name}{item.kind ? ` · ${item.kind}` : ""}</option>)}
             </select>
           </div>
-          {graph && <button type="button" className={`vc-noise-toggle ${hideNoise ? "is-active" : ""}`} aria-pressed={hideNoise}
-            title="默认隐藏简单 getter、日志及 JDK/常见工具库调用；点击显示全部"
-            onClick={() => { setHideNoise(value => !value); setFocus(null); }}>
-            {hideNoise ? "已过滤简单调用" : "显示全部调用"}
-          </button>}
-          {focus && <span className="vc-focus-status">聚焦：{focus.kind === "class" ? graph?.classes.find(item => item.id === focus.id)?.name : graph?.classes.flatMap(item => item.methods).find(item => item.id === focus.id)?.signature}</span>}
+          {focus && <div className="vc-focus-status">
+            <span>聚焦：{focus.kind === "class" ? graph?.classes.find(item => item.id === focus.id)?.name : graph?.classes.flatMap(item => item.methods).find(item => item.id === focus.id)?.signature}</span>
+            <button type="button" className="vc-focus-clear" aria-label="取消聚焦" onClick={() => setFocus(null)}>取消聚焦</button>
+          </div>}
           <div className="vc-graph-stats">
             {graph && <>
               <span><b>{visible.nodes.length}</b> 个类</span>
@@ -248,12 +257,16 @@ function AppContent() {
               edges={edges}
               nodeTypes={nodeTypes}
               onNodesChange={onNodesChange}
+              onNodeDragStop={(_, node) => { draggedPositions.current.set(node.id, { ...node.position }); }}
               onEdgesChange={onEdgesChange}
               onEdgeClick={(_, edge) => {
+                setSelectedEdgeId(edge.id);
                 const location = edge.data as { file?: string; line?: number } | undefined;
                 if (location?.file && location.line) jumpToSource(location.file, location.line);
               }}
+              onPaneClick={() => setSelectedEdgeId(null)}
               onNodeClick={(_, node) => {
+                setSelectedEdgeId(null);
                 const model = (node.data as ClassNodeData).graphClass;
                 const method = selectedMethod && model.methods.some((item) => item.id === selectedMethod.id) ? selectedMethod : model.methods[0];
                 setSelectedMethod(method ?? null);
@@ -262,6 +275,7 @@ function AppContent() {
               minZoom={0.1}
               maxZoom={1.6}
               defaultEdgeOptions={{ type: "smoothstep", animated: false }}
+              elevateEdgesOnSelect
               proOptions={{ hideAttribution: true }}
               onlyRenderVisibleElements
               nodesDraggable

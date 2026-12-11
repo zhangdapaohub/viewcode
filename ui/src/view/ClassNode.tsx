@@ -93,16 +93,17 @@ function ClassNodeView({ data }: NodeProps & { data: ClassNodeData }) {
                   <div className="vc-call-list">
                     {method.calls.length === 0 ? <span className="vc-no-calls">无进一步方法调用</span> : callRows(method.calls).map((row) => {
                       if (row.kind !== "call") return (
-                        <div key={`${row.kind}:${row.loop.id}`} className={`vc-loop-marker ${row.kind}`} style={{ paddingLeft: 16 + row.depth * 16 }} data-loop-id={row.loop.id} data-loop-boundary={row.kind}>
-                          <span className="vc-loop-keyword">{row.loop.kind}</span>
-                          <span className="vc-loop-label" title={row.loop.header}>{row.kind === "start" ? row.loop.header : "结束"}</span>
-                          <span className="vc-method-line">L{row.kind === "start" ? row.loop.line : row.loop.endLine}</span>
+                        <div key={`${row.kind}:${row.context.type}:${row.context.context.id}`} className={`vc-loop-marker ${row.context.type} ${row.kind}`} style={{ paddingLeft: 16 + row.depth * 16 }}
+                          data-context-id={row.context.context.id} data-context-type={row.context.type} data-context-boundary={row.kind}>
+                          {row.context.type === "loop" && <span className="vc-loop-keyword">{row.context.context.kind}</span>}
+                          <span className="vc-loop-label" title={row.context.context.header}>{row.kind === "start" ? row.context.context.header : row.context.type === "branch" ? `结束 ${row.context.context.kind}` : "结束"}</span>
+                          <span className="vc-method-line">L{row.kind === "start" ? row.context.context.line : row.context.context.endLine}</span>
                         </div>
                       );
                       const call = row.call;
                       const internal = call.targetClassId === model.id;
                       return (
-                      <div className={`vc-call ${call.branch ? "has-branch" : ""} ${row.depth ? "in-loop" : ""}`} key={call.id} style={{ paddingLeft: 16 + row.depth * 16 }} data-loop-depth={row.depth}>
+                      <div className={`vc-call ${row.depth ? "in-loop" : ""}`} key={call.id} style={{ paddingLeft: 16 + row.depth * 16 }} data-context-depth={row.depth} data-loop-depth={(call.loops ?? []).length} data-branch-depth={(call.branches ?? []).length}>
                         {!internal && <Handle type="source" position={Position.Right} id={`call:${call.id}`} className="vc-call-handle" />}
                         <span className="vc-call-order">{call.order + 1}</span>
                         <button className="vc-call-name" title={call.targetLabel || call.label} type="button" onClick={() => data.onJump(method.file, call.line)}>
@@ -110,7 +111,6 @@ function ClassNodeView({ data }: NodeProps & { data: ClassNodeData }) {
                         </button>
                         {internal && <button type="button" className="vc-internal-tag nodrag" title="内部调用，不绘制连线；点击查看该方法"
                           onClick={(event) => { event.stopPropagation(); data.onJump(model.file, model.methods.find(item => item.id === call.targetMethodId)?.line ?? call.line); }}>内部方法</button>}
-                        {call.branch && <span className="vc-branch-tag" title={call.branch}>{call.branch}</span>}
                         {call.external && <span className="vc-external-tag">{call.externalReason || "外部 / 未解析"}</span>}
                         <span className="vc-method-line">L{call.line}</span>
                       </div>

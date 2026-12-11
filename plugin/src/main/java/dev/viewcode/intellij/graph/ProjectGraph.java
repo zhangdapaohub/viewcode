@@ -47,6 +47,7 @@ public final class ProjectGraph {
         public int order;
         public int line;
         public String branch;
+        public List<BranchContext> branches = new ArrayList<>();
         public List<LoopContext> loops = new ArrayList<>();
         public String noiseReason;
         public String targetMethodId;
@@ -60,6 +61,16 @@ public final class ProjectGraph {
         public String id;
         public String kind;
         public String header;
+        public int startOffset;
+        public int line;
+        public int endLine;
+    }
+
+    public static final class BranchContext {
+        public String id;
+        public String kind;
+        public String header;
+        public int startOffset;
         public int line;
         public int endLine;
     }

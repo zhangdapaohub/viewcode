@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "dev.viewcode"
-version = "0.1.3"
+version = "0.1.4"
 
 repositories {
     mavenCentral()
@@ -78,7 +78,7 @@ intellijPlatform {
         ideaVersion {
             sinceBuild = "261"
         }
-        changeNotes = "Keep zoom when expanding, filter infrastructure calls, focus classes and methods, label internal calls, and group loop calls."
+        changeNotes = "Indent and group conditional call blocks, keep dragged nodes fixed across expand/collapse, highlight selected call edges, add a clear focus control, and make simple-call filtering the default."
     }
 }
 

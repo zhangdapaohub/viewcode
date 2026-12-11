@@ -29,16 +29,38 @@ test('actual PSI graph supports collapse, shared callers, exact handles, leafs a
  await expect(page.locator('.vc-class-title',{hasText:'OrderBatchJob'})).toHaveCount(1);
  await page.waitForTimeout(500);
  const beforeExpand=await page.locator('.react-flow__viewport').evaluate(el=>getComputedStyle(el).transform);
- const serviceBefore=await page.getByRole('button',{name:'展开 OrderService',exact:true}).boundingBox();
+ const serviceNode=page.locator('.react-flow__node').filter({has:page.locator('.vc-class-title',{hasText:'OrderService'})});
+ const originalServicePosition=await serviceNode.boundingBox();
+ const dragOrigin=await serviceNode.locator('.vc-class-head').boundingBox();
+ await page.mouse.move(dragOrigin!.x+100,dragOrigin!.y+18);
+ await page.mouse.down();
+ await page.mouse.move(dragOrigin!.x+150,dragOrigin!.y+68,{steps:8});
+ await page.mouse.up();
+ await page.waitForTimeout(150);
+ const serviceBefore=await serviceNode.boundingBox();
+ expect(Math.abs(serviceBefore!.x-originalServicePosition!.x)+Math.abs(serviceBefore!.y-originalServicePosition!.y)).toBeGreaterThan(20);
  await page.screenshot({path:'../build/verification/collapsed.png'});
  await page.getByRole('button',{name:'展开 OrderService',exact:true}).click();
  await page.waitForTimeout(400);
  expect(await page.locator('.react-flow__viewport').evaluate(el=>getComputedStyle(el).transform)).toBe(beforeExpand);
- const serviceAfter=await page.getByRole('button',{name:'收起 OrderService',exact:true}).boundingBox();
+ const serviceAfter=await serviceNode.boundingBox();
  expect(Math.abs(serviceAfter!.x-serviceBefore!.x)).toBeLessThan(1);
  expect(Math.abs(serviceAfter!.y-serviceBefore!.y)).toBeLessThan(1);
+ await page.getByRole('button',{name:'收起 OrderService',exact:true}).click();
+ await page.waitForTimeout(250);
+ const serviceCollapsed=await serviceNode.boundingBox();
+ expect(Math.abs(serviceCollapsed!.x-serviceBefore!.x)).toBeLessThan(1);
+ expect(Math.abs(serviceCollapsed!.y-serviceBefore!.y)).toBeLessThan(1);
+ await page.getByRole('button',{name:'展开 OrderService',exact:true}).click();
+ await page.waitForTimeout(250);
+ const serviceExpandedAgain=await serviceNode.boundingBox();
+ expect(Math.abs(serviceExpandedAgain!.x-serviceBefore!.x)).toBeLessThan(1);
+ expect(Math.abs(serviceExpandedAgain!.y-serviceBefore!.y)).toBeLessThan(1);
  await page.getByRole('button',{name:/展开 createOrder\(/}).click();
  await page.waitForTimeout(350);
+ await expect(page.locator('.vc-loop-marker.branch.start')).toContainText('if (inventoryClient.hasStock(sku, quantity))');
+ await expect(page.locator('.vc-call[data-branch-depth="1"]')).toHaveCount(1);
+ await expect(page.locator('.vc-branch-tag')).toHaveCount(0);
  expect(await page.locator('.react-flow__viewport').evaluate(el=>getComputedStyle(el).transform)).toBe(beforeExpand);
  await page.locator('.react-flow__controls-fitview').click();
  await expect(page.locator('.vc-call-name',{hasText:'orderRepository.save()'})).toBeVisible();
@@ -51,6 +73,11 @@ test('actual PSI graph supports collapse, shared callers, exact handles, leafs a
  await expect(page.locator(`[data-handleid="call:${save.id}"]`)).toHaveCount(1);
  await expect(page.locator(`[data-handleid="method:${save.targetMethodId}"]`)).toHaveCount(2);
  await expect.poll(()=>page.locator('.react-flow__edge-path').count()).toBeGreaterThan(3);
+ await expect(page.locator('.react-flow__edge-text')).toHaveCount(0);
+ const exactSaveEdge=page.locator('.react-flow__edge').first();
+ await exactSaveEdge.dispatchEvent('click');
+ await expect(exactSaveEdge).toHaveClass(/selected/);
+ await expect(exactSaveEdge.locator('.react-flow__edge-path')).toHaveCSS('stroke-width','3.25px');
  await expect(page.locator('.vc-internal-tag').first()).toHaveText('内部方法');
  await page.getByRole('button',{name:'切换主题'}).click();
  await expect(page.locator('.vc-app')).toHaveClass(/theme-light/);
@@ -65,7 +92,7 @@ test('actual PSI graph supports collapse, shared callers, exact handles, leafs a
  expect(warnings.filter(w=>w.includes('Couldn\'t create edge'))).toEqual([]);
 });
 
-test('focus hides unrelated methods and callers without losing shared direct callers',async({page})=>{
+test('focus hides unrelated methods and callers and can be cleared',async({page})=>{
  await page.addInitScript((g)=>{
   (window as any).sent=[];(window as any).viewcodeHostReady=true;
   (window as any).viewcodeSendToHost=(m:any)=>{
@@ -81,12 +108,12 @@ test('focus hides unrelated methods and callers without losing shared direct cal
  await page.getByRole('button',{name:'展开 OrderService',exact:true}).click();
  await expect(page.getByRole('button',{name:/聚焦方法 findOrder\(/})).toBeVisible();
  await page.getByRole('button',{name:/聚焦方法 findOrder\(/}).click();
- await expect(page.getByRole('button',{name:'退出聚焦',exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:'取消聚焦',exact:true})).toBeVisible();
  await expect(page.locator('.vc-class-title',{hasText:'OrderBatchJob'})).toHaveCount(0);
  await expect(page.locator('.vc-class-title',{hasText:'InventoryClient'})).toHaveCount(0);
  await expect(page.locator('.vc-method-name',{hasText:'createOrder('})).toHaveCount(0);
  await expect(page.locator('.vc-class-title',{hasText:'OrderController'})).toHaveCount(1);
- await page.getByRole('button',{name:'退出聚焦',exact:true}).click();
+ await page.getByRole('button',{name:'取消聚焦',exact:true}).click();
  await expect(page.locator('.vc-class-title',{hasText:'OrderBatchJob'})).toHaveCount(1);
  await page.getByRole('button',{name:'聚焦类 OrderService',exact:true}).click();
  await expect(page.locator('.vc-focus-status')).toContainText('OrderService');
@@ -126,7 +153,7 @@ test('real PSI loops render paired boundaries, nested indentation and no interna
  await page.screenshot({path:'../build/verification/loop-groups.png'});
 });
 
-test('noise filtering can restore hidden calls without rescanning',async({page})=>{
+test('simple calls are hidden by default without a filter toggle',async({page})=>{
  const noise=structuredClone(graph);
  const create=noise.classes.find((c:any)=>c.name==='OrderService').methods.find((m:any)=>m.name==='createOrder');
  create.calls.push({id:'log-noise',label:'log.info()',kind:'CALL',order:create.calls.length,line:20,external:true,noiseReason:'日志调用'});
@@ -145,10 +172,7 @@ test('noise filtering can restore hidden calls without rescanning',async({page})
  await page.getByRole('button',{name:'展开 OrderService',exact:true}).click();
  await page.getByRole('button',{name:/展开 createOrder\(/}).click();
  await expect(page.locator('.vc-call-name',{hasText:'log.info()'})).toHaveCount(0);
- await page.getByRole('button',{name:'已过滤简单调用',exact:true}).click();
- await expect(page.locator('.vc-call-name',{hasText:'log.info()'})).toHaveCount(1);
- await page.getByRole('button',{name:'显示全部调用',exact:true}).click();
- await expect(page.locator('.vc-call-name',{hasText:'log.info()'})).toHaveCount(0);
+ await expect(page.locator('.vc-noise-toggle')).toHaveCount(0);
  expect((await page.evaluate(()=>(window as any).sent)).filter((m:any)=>m.type==='analyze')).toHaveLength(1);
 });
 

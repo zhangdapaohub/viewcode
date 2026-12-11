@@ -243,8 +243,6 @@ export function buildVisibleGraph(
       ? openMethods.has(first.sourceMethod.id) ? `call:${first.call.id}` : `method:${first.sourceMethod.id}`
       : `class:${first.sourceClassId}`;
     const targetHandle = targetExpanded && targetVisible ? `method:${target.method.id}` : `class:${target.graphClass.id}`;
-    const labels = [...new Set(items.map((item) => item.call.label))];
-    const label = labels.length > 1 ? `${items.length} 次调用` : labels[0];
     const contextual = id.startsWith("context|");
     edges.push({
       id: `e:${id}`,
@@ -253,7 +251,7 @@ export function buildVisibleGraph(
       target: target.graphClass.id,
       targetHandle,
       type: "smoothstep",
-      label,
+      interactionWidth: 24,
       animated: contextual,
       className: contextual ? "vc-edge contextual" : "vc-edge",
       markerEnd: { type: "arrowclosed", color: "var(--vc-edge-color)" },
