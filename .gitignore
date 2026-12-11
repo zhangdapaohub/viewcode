@@ -1,0 +1,13 @@
+.gradle/
+.idea/
+build/
+.intellijPlatform/
+ui/node_modules/
+ui/dist/
+dist/
+*.log
+*.iml
+*.tsbuildinfo
+gradle-local.properties
+ui/test-results/
+ui/playwright-report/
