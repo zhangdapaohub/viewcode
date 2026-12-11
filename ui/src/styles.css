@@ -96,8 +96,9 @@ button { color: inherit; }
 .react-flow__controls { border: 1px solid var(--vc-border); border-radius: 8px; overflow: hidden; box-shadow: var(--vc-shadow); }
 .react-flow__controls-button { border-bottom: 1px solid var(--vc-border) !important; }
 .react-flow__controls-button svg { fill: currentColor; max-width: 12px; max-height: 12px; }
-.react-flow__edge-path { stroke: var(--vc-edge-color); stroke-width: 1.45; }
-.react-flow__edge.selected .react-flow__edge-path { stroke: var(--vc-blue); stroke-width: 2.1; }
+.react-flow__edge-path { stroke: var(--vc-edge-color); stroke-width: 1.6; transition: stroke .12s ease, stroke-width .12s ease; }
+.react-flow__edge:hover .react-flow__edge-path { stroke: var(--vc-blue); stroke-width: 2.4; }
+.react-flow__edge.selected .react-flow__edge-path { stroke: var(--vc-blue); stroke-width: 3.25; filter: drop-shadow(0 0 3px color-mix(in srgb, var(--vc-blue) 72%, transparent)); }
 .react-flow__edge-text { fill: var(--vc-text-muted); font-family: "DM Mono", Consolas, monospace; font-size: 9px; }
 .react-flow__edge-textbg { fill: var(--vc-bg); fill-opacity: .94; }
 .react-flow__attribution { font-size: 8px !important; opacity: .45; }
@@ -145,17 +146,19 @@ button { color: inherit; }
 .vc-call.in-loop { border-left: 1px solid color-mix(in srgb, var(--vc-amber) 36%, var(--vc-border)); border-radius: 0 4px 4px 0; background: color-mix(in srgb, var(--vc-amber) 4%, transparent); }
 .vc-call-order { width: 13px; flex: 0 0 auto; color: var(--vc-text-muted); text-align: right; font-family: "DM Mono", Consolas, monospace; font-size: 8px; }
 .vc-call-name { min-width: 0; overflow: hidden; padding: 0; border: 0; background: transparent; color: var(--vc-text-soft); text-align: left; text-overflow: ellipsis; white-space: nowrap; font-family: "DM Mono", Consolas, monospace; font-size: 10px; cursor: pointer; }
-.vc-branch-tag { overflow: hidden; max-width: 72px; padding: 2px 4px; border-radius: 3px; background: color-mix(in srgb, var(--vc-amber) 13%, transparent); color: var(--vc-amber); text-overflow: ellipsis; white-space: nowrap; font-size: 7px; }
 .vc-loop-marker { min-height: 21px; display: flex; align-items: center; gap: 6px; padding-right: 5px; border-left: 2px solid color-mix(in srgb, var(--vc-amber) 65%, transparent); color: var(--vc-amber); font-family: "DM Mono", Consolas, monospace; font-size: 8px; }
 .vc-loop-marker.start { margin-top: 3px; border-top: 1px solid color-mix(in srgb, var(--vc-amber) 23%, transparent); }
 .vc-loop-marker.end { margin-bottom: 3px; border-bottom: 1px solid color-mix(in srgb, var(--vc-amber) 23%, transparent); }
+.vc-loop-marker.branch { border-left-color: color-mix(in srgb, var(--vc-blue) 72%, transparent); color: var(--vc-blue); }
+.vc-loop-marker.branch.start { border-top-color: color-mix(in srgb, var(--vc-blue) 25%, transparent); }
+.vc-loop-marker.branch.end { border-bottom-color: color-mix(in srgb, var(--vc-blue) 25%, transparent); }
 .vc-loop-keyword { flex: 0 0 auto; padding: 2px 4px; border-radius: 3px; background: color-mix(in srgb, var(--vc-amber) 16%, transparent); font-weight: 700; text-transform: uppercase; }
 .vc-loop-label { min-width: 0; overflow: hidden; flex: 1; text-overflow: ellipsis; white-space: nowrap; }
 .vc-internal-tag { flex: 0 0 auto; padding: 2px 5px; border: 1px solid color-mix(in srgb, var(--vc-purple) 25%, transparent); border-radius: 4px; background: color-mix(in srgb, var(--vc-purple) 8%, transparent); color: var(--vc-purple); font-size: 7px; cursor: pointer; }
-.vc-noise-toggle { flex: 0 0 auto; padding: 5px 8px; border: 1px solid var(--vc-border); border-radius: 6px; background: var(--vc-surface-2); color: var(--vc-text-muted); font-size: 9px; cursor: pointer; }
-.vc-noise-toggle.is-active { border-color: color-mix(in srgb, var(--vc-green) 38%, var(--vc-border)); color: var(--vc-green); }
-.vc-noise-toggle:disabled { opacity: .6; cursor: default; }
-.vc-focus-status { min-width: 0; overflow: hidden; color: var(--vc-blue); text-overflow: ellipsis; white-space: nowrap; font-size: 9px; }
+.vc-focus-status { min-width: 0; display: inline-flex; align-items: center; gap: 8px; overflow: hidden; color: var(--vc-blue); text-overflow: ellipsis; white-space: nowrap; font-size: 9px; }
+.vc-focus-status > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.vc-focus-clear { flex: 0 0 auto; padding: 3px 6px; border: 1px solid color-mix(in srgb, var(--vc-blue) 40%, var(--vc-border)); border-radius: 5px; background: var(--vc-surface-2); color: var(--vc-blue); font-size: 9px; cursor: pointer; }
+.vc-focus-clear:hover { border-color: var(--vc-blue); background: color-mix(in srgb, var(--vc-blue) 10%, var(--vc-surface-2)); }
 .vc-external-tag { flex: 0 0 auto; padding: 2px 4px; border-radius: 3px; background: color-mix(in srgb, var(--vc-text-muted) 12%, transparent); color: var(--vc-text-muted); font-size: 7px; }
 .vc-no-calls, .vc-empty-methods { padding: 4px; color: var(--vc-text-muted); font-size: 9px; }
 .vc-leaf-mark { padding: 0 13px 9px; color: var(--vc-text-muted); font-size: 10px; text-align: right; }

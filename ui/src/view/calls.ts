@@ -1,23 +1,32 @@
-import type { CallSite, LoopContext, ProjectGraph } from "../types";
+import type { BranchContext, CallSite, LoopContext, ProjectGraph } from "../types";
+
+type StructuredContext = { type: "loop"; context: LoopContext } | { type: "branch"; context: BranchContext };
 
 export type CallRow =
   | { kind: "call"; call: CallSite; depth: number }
-  | { kind: "start" | "end"; loop: LoopContext; depth: number };
+  | { kind: "start" | "end"; context: StructuredContext; depth: number };
 
-/** Compare source identities, so adjacent and nested loops stay distinct after filtering. */
+/** Compare source identities so adjacent and nested loop/branch blocks stay distinct after filtering. */
 export function callRows(calls: CallSite[]): CallRow[] {
   const rows: CallRow[] = [];
-  let stack: LoopContext[] = [];
+  let stack: StructuredContext[] = [];
   for (const call of calls) {
-    const next = call.loops ?? [];
+    const next: StructuredContext[] = [
+      ...(call.loops ?? []).map(context => ({ type: "loop" as const, context })),
+      ...(call.branches ?? []).map(context => ({ type: "branch" as const, context })),
+    ].sort((a, b) => {
+      const start = (item: StructuredContext) => item.context.startOffset ?? Number(item.context.id.match(/:(\d+)$/)?.[1] ?? item.context.line * 100000);
+      return start(a) - start(b);
+    });
     let shared = 0;
-    while (shared < stack.length && shared < next.length && stack[shared].id === next[shared].id) shared++;
-    for (let i = stack.length - 1; i >= shared; i--) rows.push({ kind: "end", loop: stack[i], depth: i });
-    for (let i = shared; i < next.length; i++) rows.push({ kind: "start", loop: next[i], depth: i });
+    while (shared < stack.length && shared < next.length
+      && stack[shared].type === next[shared].type && stack[shared].context.id === next[shared].context.id) shared++;
+    for (let i = stack.length - 1; i >= shared; i--) rows.push({ kind: "end", context: stack[i], depth: i });
+    for (let i = shared; i < next.length; i++) rows.push({ kind: "start", context: next[i], depth: i });
     rows.push({ kind: "call", call, depth: next.length });
     stack = next;
   }
-  for (let i = stack.length - 1; i >= 0; i--) rows.push({ kind: "end", loop: stack[i], depth: i });
+  for (let i = stack.length - 1; i >= 0; i--) rows.push({ kind: "end", context: stack[i], depth: i });
   return rows;
 }
 

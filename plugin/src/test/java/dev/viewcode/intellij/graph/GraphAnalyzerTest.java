@@ -143,7 +143,7 @@ public final class GraphAnalyzerTest extends LightJavaCodeInsightFixtureTestCase
         var service = graph.classes.stream().filter(item -> item.name.equals("OrderService")).findFirst().orElseThrow();
         var create = service.methods.stream().filter(item -> item.name.equals("createOrder")).findFirst().orElseThrow();
         assertTrue(create.calls.stream().anyMatch(call -> call.targetMethodId != null && call.targetMethodId.contains("OrderRepository#save(")));
-        assertTrue(create.calls.stream().anyMatch(call -> call.branch != null && call.branch.startsWith("if:")));
+        assertTrue(create.calls.stream().anyMatch(call -> call.branches.stream().anyMatch(branch -> branch.kind.equals("if"))));
         assertEquals(2, graph.classes.stream().flatMap(item -> item.methods.stream()).flatMap(method -> method.calls.stream())
                 .filter(call -> create.id.equals(call.targetMethodId)).count());
         Path output = Path.of("build/verification/demo-graph.json");
@@ -169,6 +169,36 @@ public final class GraphAnalyzerTest extends LightJavaCodeInsightFixtureTestCase
         var caller = graph.classes.stream().filter(item -> item.name.equals("Caller")).findFirst().orElseThrow();
         assertTrue(caller.methods.stream().flatMap(method -> method.calls.stream())
                 .anyMatch(call -> call.branch != null && call.branch.contains("Lambda")));
+    }
+
+    @Test
+    public void marksIfAndElseBodiesAsPairedIndentedContexts() {
+        getFixture().addFileToProject("demo/Decision.java", """
+                package demo;
+                public class Decision {
+                  private boolean valid() { return true; }
+                  private void accept() {}
+                  private void reject() {}
+                  public void run() {
+                    if (valid()) {
+                      accept();
+                    } else {
+                      reject();
+                    }
+                  }
+                }
+                """);
+        var graph = new GraphAnalyzer(getFixture().getProject()).analyze(new EmptyProgressIndicator());
+        var run = graph.classes.stream().flatMap(item -> item.methods.stream()).filter(item -> item.name.equals("run")).findFirst().orElseThrow();
+        var condition = run.calls.stream().filter(call -> call.label.equals("valid()" )).findFirst().orElseThrow();
+        var accepted = run.calls.stream().filter(call -> call.label.equals("accept()" )).findFirst().orElseThrow();
+        var rejected = run.calls.stream().filter(call -> call.label.equals("reject()" )).findFirst().orElseThrow();
+        assertTrue(condition.branches.isEmpty(), "Condition evaluation precedes the branch and should not carry an if suffix");
+        assertEquals("if", accepted.branches.get(0).kind);
+        assertEquals("if (valid())", accepted.branches.get(0).header);
+        assertEquals("else", rejected.branches.get(0).kind);
+        assertTrue(accepted.branches.get(0).endLine >= accepted.line);
+        assertTrue(rejected.branches.get(0).endLine >= rejected.line);
     }
     @Override
     protected String getRelativePath() {

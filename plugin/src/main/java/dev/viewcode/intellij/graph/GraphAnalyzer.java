@@ -253,6 +253,7 @@ public final class GraphAnalyzer {
             call.order = result.size();
             call.line = lineOf(invocation);
             call.branch = branchOf(invocation, method);
+            call.branches = branchesOf(invocation, method, id);
             call.loops = loopsOf(invocation, method, id);
             call.noiseReason = target == null ? null : noiseReason(target);
             call.targetLabel = target == null ? call.label : classKey(target.getContainingClass()) + "." + target.getName() + "()";
@@ -393,17 +394,40 @@ public final class GraphAnalyzer {
         if (invocation instanceof PsiMethodReferenceExpression) context.add("方法引用 · 延迟执行");
         for (PsiElement current = invocation.getParent(); current != null && current != sourceMethod; current = current.getParent()) {
             if (current instanceof PsiLambdaExpression) context.add("Lambda · 延迟执行");
-            if (current instanceof PsiIfStatement statement) {
-                String condition = statement.getCondition() == null ? "?" : statement.getCondition().getText();
-                if (statement.getCondition() != null && statement.getCondition().getTextRange().contains(invocation.getTextRange())) context.add("if 条件: " + condition);
-                else if (statement.getThenBranch() != null && statement.getThenBranch().getTextRange().contains(invocation.getTextRange())) context.add("if: " + condition);
-                else if (statement.getElseBranch() != null && statement.getElseBranch().getTextRange().contains(invocation.getTextRange())) context.add("else: " + condition);
-            }
             if (current instanceof PsiSwitchStatement || current instanceof PsiSwitchExpression) context.add("switch 分支");
             if (current instanceof PsiCatchSection) context.add("catch 异常分支");
             if (current instanceof PsiTryStatement) context.add("try 语句");
         }
         return context.isEmpty() ? null : String.join(" ← ", context);
+    }
+
+    private List<ProjectGraph.BranchContext> branchesOf(PsiElement invocation, PsiMethod method, String methodId) {
+        List<ProjectGraph.BranchContext> result = new ArrayList<>();
+        for (PsiElement current = invocation.getParent(); current != null && current != method; current = current.getParent()) {
+            if (!(current instanceof PsiIfStatement statement)) continue;
+            PsiElement body;
+            String kind;
+            String header;
+            if (statement.getThenBranch() != null && statement.getThenBranch().getTextRange().contains(invocation.getTextRange())) {
+                body = statement.getThenBranch();
+                kind = "if";
+                header = "if (" + (statement.getCondition() == null ? "?" : statement.getCondition().getText()) + ")";
+            } else if (statement.getElseBranch() != null && statement.getElseBranch().getTextRange().contains(invocation.getTextRange())) {
+                body = statement.getElseBranch();
+                kind = "else";
+                header = "else";
+            } else continue;
+            var context = new ProjectGraph.BranchContext();
+            context.id = methodId + ":branch:" + kind + ":" + statement.getTextRange().getStartOffset();
+            context.kind = kind;
+            context.header = header;
+            context.startOffset = statement.getTextRange().getStartOffset();
+            context.line = lineOf(statement);
+            context.endLine = endLineOf(body);
+            result.add(context);
+        }
+        Collections.reverse(result);
+        return result;
     }
 
     private List<ProjectGraph.LoopContext> loopsOf(PsiElement invocation, PsiMethod method, String methodId) {
@@ -412,6 +436,7 @@ public final class GraphAnalyzer {
             if (!(current instanceof PsiLoopStatement loop)) continue;
             var context = new ProjectGraph.LoopContext();
             context.id = methodId + ":loop:" + loop.getTextRange().getStartOffset();
+            context.startOffset = loop.getTextRange().getStartOffset();
             context.kind = loop instanceof PsiForStatement || loop instanceof PsiForeachStatement ? "for"
                     : loop instanceof PsiDoWhileStatement ? "do" : "while";
             if (loop instanceof PsiDoWhileStatement statement) {
@@ -422,10 +447,7 @@ public final class GraphAnalyzer {
                 context.header = loop.getText().substring(0, Math.min(headerLength, 200)).replaceAll("\\s+", " ").trim();
             }
             context.line = lineOf(loop);
-            PsiFile file = loop.getContainingFile();
-            var document = PsiDocumentManager.getInstance(project).getDocument(file);
-            context.endLine = document == null ? context.line : document.getLineNumber(
-                    Math.max(0, Math.min(loop.getTextRange().getEndOffset() - 1, document.getTextLength()))) + 1;
+            context.endLine = endLineOf(loop);
             result.add(context);
         }
         Collections.reverse(result);
@@ -478,6 +500,14 @@ public final class GraphAnalyzer {
         if (file == null) return 1;
         var document = PsiDocumentManager.getInstance(project).getDocument(file);
         return document == null ? 1 : document.getLineNumber(Math.max(0, Math.min(location.getTextOffset(), document.getTextLength()))) + 1;
+    }
+
+    private int endLineOf(PsiElement element) {
+        PsiFile file = element.getContainingFile();
+        var document = PsiDocumentManager.getInstance(project).getDocument(file);
+        if (document == null) return lineOf(element);
+        int endOffset = Math.max(0, Math.min(element.getTextRange().getEndOffset() - 1, document.getTextLength()));
+        return document.getLineNumber(endOffset) + 1;
     }
 
     private String classId(PsiClass psiClass, VirtualFile file) {

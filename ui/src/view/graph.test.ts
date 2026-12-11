@@ -56,15 +56,28 @@ describe('hierarchical source projection',()=>{
   expect(focused.nodes.some(node=>node.id==='Unrelated')).toBe(false);
  });
  it('places explicit paired markers around nested loop call groups',()=>{
-  const outer={id:'outer',kind:'for' as const,header:'for (int i = 0; i < 3; i++)',line:4,endLine:12};
-  const inner={id:'inner',kind:'while' as const,header:'while (running)',line:6,endLine:8};
+  const outer={id:'outer',kind:'for' as const,header:'for (int i = 0; i < 3; i++)',startOffset:20,line:4,endLine:12};
+  const inner={id:'inner',kind:'while' as const,header:'while (running)',startOffset:40,line:6,endLine:8};
   const rows=callRows([
    {...call('before','x','Other'),order:0},
    {...call('inside','x','Other'),order:1,loops:[outer,inner]},
    {...call('after','x','Other'),order:2},
   ]);
-  expect(rows.map(row=>row.kind==='call' ? `call:${row.call.id}` : `${row.kind}:${row.loop.id}`)).toEqual([
+  expect(rows.map(row=>row.kind==='call' ? `call:${row.call.id}` : `${row.kind}:${row.context.context.id}`)).toEqual([
    'call:before','start:outer','start:inner','call:inside','end:inner','end:outer','call:after',
+  ]);
+ });
+ it('nests calls in if/else blocks and closes each branch before the next call',()=>{
+  const thenBlock={id:'then',kind:'if' as const,header:'if (valid())',startOffset:10,line:2,endLine:4};
+  const elseBlock={id:'else',kind:'else' as const,header:'else',startOffset:10,line:5,endLine:7};
+  const rows=callRows([
+   {...call('before','x','Other'),order:0},
+   {...call('then','x','Other'),order:1,branches:[thenBlock]},
+   {...call('else','x','Other'),order:2,branches:[elseBlock]},
+   {...call('after','x','Other'),order:3},
+  ]);
+  expect(rows.map(row=>row.kind==='call'?`call:${row.call.id}`:`${row.kind}:${row.context.context.id}`)).toEqual([
+   'call:before','start:then','call:then','end:then','start:else','call:else','end:else','call:after',
   ]);
  });
  it('filters known noise without changing the complete raw graph',()=>{
@@ -82,6 +95,8 @@ describe('hierarchical source projection',()=>{
   const edge=result.edges.find(e=>e.target==='Repository')!;
   expect(edge.sourceHandle).toBe('call:save-row');
   expect(edge.targetHandle).toBe('method:save');
+  expect(edge.label).toBeUndefined();
+  expect(edge.interactionWidth).toBe(24);
   expect(result.nodes.find(n=>n.id==='Repository')!.data.methods[0].calls).toHaveLength(0);
  });
  it('reveals other outbound calls when opening a shared caller method',()=>{
