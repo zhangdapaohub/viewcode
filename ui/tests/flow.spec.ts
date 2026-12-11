@@ -16,6 +16,9 @@ test('actual PSI graph supports collapse, shared callers, exact handles, leafs a
   };
  },graph);
  await page.goto('/');
+ await expect(page.getByRole('button',{name:'开始分析',exact:true})).toBeVisible();
+ expect((await page.evaluate(()=>(window as any).sent)).some((m:any)=>m.type==='analyze')).toBe(false);
+ await page.getByRole('button',{name:'开始分析',exact:true}).click();
  await expect(page.getByRole('button',{name:'展开 OrderService',exact:true})).toBeVisible();
  await expect(page.locator('.vc-method')).toHaveCount(0);
  await expect(page.locator('.vc-class-title',{hasText:'OrderService'})).toHaveCount(1);
@@ -44,4 +47,33 @@ test('actual PSI graph supports collapse, shared callers, exact handles, leafs a
  await expect(page.locator('.vc-method')).toHaveCount(0);
  expect(errors).toEqual([]);
  expect(warnings.filter(w=>w.includes('Couldn\'t create edge'))).toEqual([]);
+});
+
+test('manual scan reports progress, can cancel and starts with a single entry',async({page})=>{
+ await page.addInitScript((g)=>{
+  const roots=JSON.parse(JSON.stringify(g));
+  const job=roots.classes.find((c:any)=>c.name==='OrderBatchJob');
+  job.entry=true;job.entryMethodIds=job.methods.filter((m:any)=>m.publicMethod).map((m:any)=>m.id);
+  roots.entryClassIds.push(job.id);
+  (window as any).sent=[];(window as any).scanCount=0;(window as any).viewcodeHostReady=true;
+  (window as any).viewcodeSendToHost=(m:any)=>{
+   (window as any).sent.push(m);
+   if(m.type==='ready')setTimeout(()=>(window as any).viewcodeReceive({type:'init',projectName:'Large project'}),0);
+   if(m.type==='analyze'){
+    (window as any).scanCount++;
+    if((window as any).scanCount===1)setTimeout(()=>(window as any).viewcodeReceive({type:'progress',message:'读取类与方法 20/2000'}),0);
+    else setTimeout(()=>(window as any).viewcodeReceive({type:'analysis',graph:roots}),0);
+   }
+   if(m.type==='cancel')setTimeout(()=>(window as any).viewcodeReceive({type:'cancelled'}),0);
+  };
+ },graph);
+ await page.goto('/');
+ await page.getByRole('button',{name:'开始分析',exact:true}).click();
+ await expect(page.getByText('读取类与方法 20/2000')).toBeVisible();
+ await page.getByRole('button',{name:'取消分析',exact:true}).click();
+ await expect(page.getByText('已取消分析',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'开始分析',exact:true}).click();
+ await expect(page.locator('.vc-flow-picker select')).toHaveValue(graph.entryClassIds[0]);
+ await page.locator('.vc-flow-picker select').selectOption('all');
+ await expect(page.locator('.vc-class-title',{hasText:'OrderService'})).toHaveCount(1);
 });

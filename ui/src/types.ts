@@ -49,7 +49,7 @@ export interface ProjectGraph {
 }
 
 export interface HostMessage {
-  type: "init" | "analysis" | "error";
+  type: "init" | "analysis" | "error" | "progress" | "cancelled";
   projectName?: string;
   projectPath?: string;
   graph?: ProjectGraph;

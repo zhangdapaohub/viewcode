@@ -12,6 +12,25 @@ const graph: ProjectGraph = {projectName:'test',projectPath:'',javaFiles:4,analy
 ]};
 const project = (expanded: string[]=[], open: string[]=[]) => buildVisibleGraph(graph,'all',new Set(expanded),new Set(open),()=>{},()=>{},()=>{});
 describe('hierarchical source projection',()=>{
+ it('bounds many roots and additional callers before laying out a large project',()=>{
+  const classes = Array.from({length:2000},(_,i)=>cls('C'+i,[method('m'+i,[call('to-service'+i,'shared','Shared')])],true));
+  classes.push(cls('Shared',[method('shared')]));
+  const big: ProjectGraph = {...graph,classes,entryClassIds:classes.slice(0,-1).map(c=>c.id)};
+  const started=performance.now();
+  const result=buildVisibleGraph(big,'all',new Set(),new Set(),()=>{},()=>{},()=>{});
+  expect(result.nodes.length).toBeLessThanOrEqual(120);
+  expect(result.edges.length).toBeLessThanOrEqual(240);
+  expect(result.overflow).toBe(1);
+  expect(performance.now()-started).toBeLessThan(5000);
+ });
+ it('bounds dense connections even when every class is already reachable',()=>{
+  const classes=Array.from({length:45},(_,i)=>cls('D'+i,[method('d'+i,
+    Array.from({length:45},(_,j)=>call('dense'+i+'-'+j,'d'+j,'D'+j)))],true));
+  const big: ProjectGraph={...graph,classes,entryClassIds:classes.map(c=>c.id)};
+  const result=buildVisibleGraph(big,'all',new Set(),new Set(),()=>{},()=>{},()=>{});
+  expect(result.edges.length).toBeLessThanOrEqual(240);
+  expect(result.overflow).toBe(1);
+ });
  it('starts collapsed, reuses shared service and shows the additional caller',()=>{
   const result=project();
   expect(result.nodes).toHaveLength(4);

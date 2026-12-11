@@ -23,203 +23,220 @@ public final class GraphAnalyzer {
     private static final int MAX_METHODS = 30_000;
     private static final int MAX_CALLS = 100_000;
 
+    private static final long MAX_FILE_BYTES = 2_000_000;
+    private static final int MAX_CALLS_PER_METHOD = 2_000;
     private final Project project;
-    private final Map<PsiFile, int[]> lineStarts = new IdentityHashMap<>();
+    private final java.util.function.Consumer<String> progress;
 
     public GraphAnalyzer(@NotNull Project project) {
+        this(project, message -> {});
+    }
+
+    public GraphAnalyzer(@NotNull Project project, java.util.function.Consumer<String> progress) {
         this.project = project;
+        this.progress = progress;
+    }
+
+    private record MethodSource(SmartPsiElementPointer<PsiMethod> pointer, long fileStamp) {}
+    private record Catalog(List<ProjectGraph.GraphClass> classes, Map<String, MethodSource> methods) {}
+    private record RawCall(ProjectGraph.CallSite call, String methodKey, String classKey) {}
+
+    /** Each retryable read returns an isolated result. Never mutate the accumulated
+     * graph inside a non-blocking read: IDEA may cancel and re-run that read. */
+    <T> T readChunk(java.util.concurrent.Callable<T> action, ProgressIndicator indicator) {
+        indicator.checkCanceled();
+        return ReadAction.nonBlocking(action).inSmartMode(project).withDocumentsCommitted(project)
+                .expireWith(project).wrapProgress(indicator).executeSynchronously();
     }
 
     public ProjectGraph analyze(@NotNull ProgressIndicator indicator) {
-        return ReadAction.compute(() -> analyzeUnderReadAction(indicator));
-    }
-
-    private ProjectGraph analyzeUnderReadAction(ProgressIndicator indicator) {
         ProjectGraph graph = new ProjectGraph();
         graph.projectName = project.getName();
         graph.projectPath = project.getBasePath();
-
-        Collection<VirtualFile> javaFiles = FilenameIndex.getAllFilesByExt(
-                project, "java", GlobalSearchScope.projectScope(project));
-        graph.javaFiles = javaFiles.size();
-        ProjectFileIndex fileIndex = ProjectRootManager.getInstance(project).getFileIndex();
-
-        Map<PsiClass, ProjectGraph.GraphClass> classes = new IdentityHashMap<>();
-        Map<PsiMethod, ProjectGraph.GraphMethod> methods = new IdentityHashMap<>();
-        Map<String, ProjectGraph.GraphClass> classesByKey = new HashMap<>();
-        Map<String, ProjectGraph.GraphMethod> methodsByKey = new HashMap<>();
-        int parsedFiles = 0;
-
-        for (VirtualFile virtualFile : javaFiles.stream().sorted(Comparator.comparing(VirtualFile::getPath)).toList()) {
-            ProgressManager.checkCanceled();
-            indicator.setText2("Indexing " + virtualFile.getName());
-            PsiFile psiFile = PsiManager.getInstance(project).findFile(virtualFile);
-            if (!(psiFile instanceof PsiJavaFile javaFile)) continue;
-            parsedFiles++;
-            boolean testSource = fileIndex.isInTestSourceContent(virtualFile);
-            for (PsiClass psiClass : PsiTreeUtil.findChildrenOfType(javaFile, PsiClass.class)) {
-                if (psiClass instanceof PsiAnonymousClass || psiClass.isAnnotationType() && psiClass.getName() == null) continue;
-                if (classes.size() >= MAX_CLASSES) {
-                    graph.diagnostics.add("Reached the " + MAX_CLASSES + " Java class analysis limit; narrow the source scope and retry.");
-                    break;
-                }
-                String classId = classId(psiClass, virtualFile);
-                ProjectGraph.GraphClass classNode = new ProjectGraph.GraphClass();
-                classNode.id = classId;
-                classNode.name = Optional.ofNullable(psiClass.getName()).orElse(virtualFile.getNameWithoutExtension());
-                classNode.qualifiedName = Optional.ofNullable(psiClass.getQualifiedName()).orElse(classNode.name);
-                classNode.kind = classKind(psiClass);
-                classNode.file = virtualFile.getPath();
-                classNode.line = lineOf(psiClass);
-                classNode.testSource = testSource;
-                classes.put(psiClass, classNode);
-                classesByKey.put(classKey(psiClass), classNode);
-                graph.classes.add(classNode);
-
-                for (PsiMethod psiMethod : psiClass.getMethods()) {
-                    if (psiMethod.getContainingClass() != psiClass) continue;
-                    if (methods.size() >= MAX_METHODS) {
-                        graph.diagnostics.add("Reached the " + MAX_METHODS + " Java method analysis limit; narrow the source scope and retry.");
-                        break;
-                    }
-                    String methodId = methodId(psiMethod, classId);
-                    ProjectGraph.GraphMethod methodNode = new ProjectGraph.GraphMethod();
-                    methodNode.id = methodId;
-                    methodNode.name = psiMethod.isConstructor() ? classNode.name : psiMethod.getName();
-                    methodNode.signature = signature(psiMethod);
-                    methodNode.file = virtualFile.getPath();
-                    methodNode.line = lineOf(psiMethod);
-                    methodNode.publicMethod = psiMethod.hasModifierProperty(PsiModifier.PUBLIC);
-                    methodNode.testSource = testSource;
-                    methodNode.endpoint = endpointFor(psiClass, psiMethod);
-                    methods.put(psiMethod, methodNode);
-                    methodsByKey.put(methodKey(psiMethod), methodNode);
-                    classNode.methods.add(methodNode);
-                    if (methodNode.endpoint != null && !testSource) {
-                        classNode.entry = true;
-                        classNode.entryMethodIds.add(methodId);
-                    }
-                }
+        List<VirtualFile> files = readChunk(() -> FilenameIndex.getAllFilesByExt(project, "java",
+                GlobalSearchScope.projectScope(project)).stream().sorted(Comparator.comparing(VirtualFile::getPath)).toList(), indicator);
+        graph.javaFiles = files.size();
+        Map<String, MethodSource> sources = new LinkedHashMap<>();
+        Map<String, ProjectGraph.GraphMethod> methods = new HashMap<>();
+        long revision = readChunk(() -> com.intellij.psi.util.PsiModificationTracker.getInstance(project).getModificationCount(), indicator);
+        int visited = 0;
+        for (VirtualFile file : files) {
+            indicator.checkCanceled();
+            if (graph.classes.size() >= MAX_CLASSES || sources.size() >= MAX_METHODS) {
+                graph.diagnostics.add("源码分析达到 " + MAX_CLASSES + " 类 / " + MAX_METHODS + " 方法上限，结果不完整。");
+                break;
             }
-        }
-
-        graph.analyzedMethods = methods.size();
-        if (parsedFiles == 0) graph.diagnostics.add("No Java source files were found. Make sure the project is opened and indexed in IntelliJ IDEA.");
-
-        int totalCalls = 0;
-        boolean callLimitReached = false;
-        for (Map.Entry<PsiMethod, ProjectGraph.GraphMethod> entry : methods.entrySet().stream()
-                .sorted(Comparator.comparing(item -> item.getValue().id)).toList()) {
-            if (callLimitReached) break;
-            ProgressManager.checkCanceled();
-            PsiMethod sourceMethod = entry.getKey();
-            PsiCodeBlock body = sourceMethod.getBody();
-            if (body == null) {
-                // A source interface is a real level in the graph. Its possible
-                // implementation bodies are explicit candidates, not runtime facts.
-                for (PsiMethod implementation : OverridingMethodsSearch.search(sourceMethod,
-                        GlobalSearchScope.projectScope(project), true).findAll()) {
-                    if (implementation.getBody() == null) continue;
-                    ProjectGraph.GraphMethod targetNode = methodsByKey.get(methodKey(implementation));
-                    ProjectGraph.GraphClass targetClass = classesByKey.get(classKey(implementation.getContainingClass()));
-                    if (targetNode == null || targetClass == null) continue;
-                    if (++totalCalls > MAX_CALLS) {
-                        graph.diagnostics.add("Reached the " + MAX_CALLS + " method-call analysis limit; narrow the source scope and retry.");
-                        callLimitReached = true;
-                        break;
-                    }
-                    ProjectGraph.CallSite candidate = new ProjectGraph.CallSite();
-                    candidate.id = entry.getValue().id + ":implementation:" + targetNode.id;
-                    candidate.label = targetClass.name + "." + implementation.getName() + "()";
-                    candidate.kind = "DISPATCH";
-                    candidate.order = entry.getValue().calls.size();
-                    candidate.line = entry.getValue().line;
-                    candidate.branch = "源码实现候选";
-                    candidate.targetMethodId = targetNode.id;
-                    candidate.targetClassId = targetClass.id;
-                    entry.getValue().calls.add(candidate);
-                }
+            if (!file.isValid()) continue;
+            if (file.getLength() > MAX_FILE_BYTES) {
+                graph.diagnostics.add("跳过超过 2 MB 的源码文件：" + file.getPath());
                 continue;
             }
+            int remainingClasses = MAX_CLASSES - graph.classes.size();
+            int remainingMethods = MAX_METHODS - sources.size();
+            Catalog catalog = readChunk(() -> {
+                checkRevision(revision);
+                return catalogFile(file, remainingClasses, remainingMethods);
+            }, indicator);
+            for (ProjectGraph.GraphClass node : catalog.classes) {
+                graph.classes.add(node);
+                for (ProjectGraph.GraphMethod method : node.methods) methods.put(method.id, method);
+            }
+            sources.putAll(catalog.methods);
+            if (catalog.classes.size() >= remainingClasses || catalog.methods.size() >= remainingMethods) {
+                graph.diagnostics.add("源码分析达到 " + MAX_CLASSES + " 类 / " + MAX_METHODS + " 方法上限，结果可能不完整。");
+            }
+            progress.accept("读取类与方法 " + (++visited) + "/" + files.size() + " · " + file.getName());
+        }
+        graph.analyzedMethods = sources.size();
+        if (graph.classes.isEmpty()) graph.diagnostics.add("未找到 Java 源码，请检查源码根目录和索引状态。");
 
-            List<PsiElement> invocationElements = new ArrayList<>();
-            invocationElements.addAll(PsiTreeUtil.findChildrenOfType(body, PsiMethodCallExpression.class));
-            invocationElements.addAll(PsiTreeUtil.findChildrenOfType(body, PsiNewExpression.class));
-            invocationElements.addAll(PsiTreeUtil.findChildrenOfType(body, PsiMethodReferenceExpression.class));
-            invocationElements.removeIf(invocation -> !belongsToMethodBody(invocation, sourceMethod));
-            // Nested calls complete inside-out (arguments and receivers execute
-            // before the call itself); source start offsets get that wrong.
-            invocationElements.sort(Comparator.comparingInt(element -> element.getTextRange().getEndOffset()));
-
-            int order = 0;
-            for (PsiElement invocation : invocationElements) {
-                if (++totalCalls > MAX_CALLS) {
-                    graph.diagnostics.add("Reached the " + MAX_CALLS + " method-call analysis limit; narrow the source scope and retry.");
-                    callLimitReached = true;
-                    break;
-                }
-                PsiMethod target = resolveTarget(invocation);
-                ProjectGraph.CallSite call = new ProjectGraph.CallSite();
-                call.id = entry.getValue().id + ":call:" + order;
-                call.label = callLabel(invocation, target);
-                call.kind = invocation instanceof PsiNewExpression ? "CONSTRUCTOR" : invocation instanceof PsiMethodReferenceExpression ? "METHOD_REFERENCE" : "CALL";
-                call.order = order++;
-                call.line = lineOf(invocation);
-                call.branch = branchOf(invocation, sourceMethod);
-
-                if (target != null) {
-                    ProjectGraph.GraphMethod targetNode = methods.get(target);
-                    if (targetNode == null) targetNode = methodsByKey.get(methodKey(target));
-                    if (targetNode != null) {
-                        call.targetMethodId = targetNode.id;
-                        ProjectGraph.GraphClass targetClass = classes.get(target.getContainingClass());
-                        if (targetClass == null) targetClass = classesByKey.get(classKey(target.getContainingClass()));
-                        if (targetClass != null) call.targetClassId = targetClass.id;
-                    } else {
-                        PsiClass owner = target.getContainingClass();
-                        call.external = true;
-                        call.targetLabel = (owner == null ? "External" : Objects.toString(owner.getQualifiedName(), owner.getName()))
-                                + "." + target.getName() + "()";
-                    }
+        int totalCalls = 0;
+        int visitedMethods = 0;
+        for (var entry : sources.entrySet()) {
+            indicator.checkCanceled();
+            if (totalCalls >= MAX_CALLS) {
+                graph.diagnostics.add("源码调用分析达到 " + MAX_CALLS + " 个调用点上限，结果不完整。");
+                break;
+            }
+            int remaining = Math.min(MAX_CALLS_PER_METHOD, MAX_CALLS - totalCalls);
+            List<RawCall> calls = readChunk(() -> {
+                checkRevision(revision);
+                return analyzeMethod(entry.getKey(), entry.getValue(), remaining);
+            }, indicator);
+            var method = methods.get(entry.getKey());
+            for (RawCall raw : calls) {
+                var call = raw.call;
+                if (raw.methodKey != null && methods.containsKey(raw.methodKey)) {
+                    call.targetMethodId = raw.methodKey;
+                    call.targetClassId = raw.classKey;
                 } else {
                     call.external = true;
-                    call.targetLabel = callLabel(invocation, null);
                 }
-                entry.getValue().calls.add(call);
+                method.calls.add(call);
+            }
+            if (calls.size() >= MAX_CALLS_PER_METHOD) graph.diagnostics.add("方法调用达到单方法 " + MAX_CALLS_PER_METHOD + " 上限：" + method.id);
+            totalCalls += calls.size();
+            progress.accept("解析调用 " + (++visitedMethods) + "/" + sources.size() + " · " + method.name);
+        }
+        readChunk(() -> { checkRevision(revision); return null; }, indicator);
+        graph.entryClassIds = graph.classes.stream().filter(node -> node.entry).map(node -> node.id)
+                .sorted().collect(Collectors.toCollection(ArrayList::new));
+        if (graph.entryClassIds.isEmpty()) {
+            graph.diagnostics.add("未发现 HTTP / 事件入口，使用 public 方法作为入口。");
+            for (var node : graph.classes) {
+                if (node.testSource || node.kind.equals("Annotation")) continue;
+                for (var method : node.methods) if (method.publicMethod) node.entryMethodIds.add(method.id);
+                if (!node.entryMethodIds.isEmpty()) { node.entry = true; graph.entryClassIds.add(node.id); }
             }
         }
-
-        graph.entryClassIds = graph.classes.stream()
-                .filter(node -> node.entry)
-                .map(node -> node.id)
-                .sorted()
-                .collect(Collectors.toCollection(ArrayList::new));
-
-        if (graph.entryClassIds.isEmpty() && !graph.classes.isEmpty()) {
-            graph.diagnostics.add("No Spring/JAX-RS/web/message entry points detected. The graph starts from public Java methods instead.");
-            for (ProjectGraph.GraphClass classNode : graph.classes) {
-                List<ProjectGraph.GraphMethod> publicMethods = classNode.methods.stream()
-                        .filter(method -> method.publicMethod && !method.testSource)
-                        .toList();
-                if (!publicMethods.isEmpty()) {
-                    classNode.entry = true;
-                    publicMethods.forEach(method -> classNode.entryMethodIds.add(method.id));
-                    graph.entryClassIds.add(classNode.id);
-                }
-            }
-        }
-        return finish(graph, classes);
-    }
-
-    private ProjectGraph finish(ProjectGraph graph, Map<PsiClass, ProjectGraph.GraphClass> classes) {
-        graph.classes.sort(Comparator.comparing(node -> node.qualifiedName.toLowerCase(Locale.ROOT)));
-        for (ProjectGraph.GraphClass classNode : graph.classes) {
-            classNode.methods.sort(Comparator.comparingInt((ProjectGraph.GraphMethod method) -> method.line)
-                    .thenComparing(method -> method.signature));
-            classNode.entryMethodIds.sort(String::compareTo);
-        }
+        graph.classes.sort(Comparator.comparing(node -> node.qualifiedName));
         graph.diagnostics = new ArrayList<>(new LinkedHashSet<>(graph.diagnostics));
         return graph;
+    }
+
+    private void checkRevision(long revision) {
+        ProgressManager.checkCanceled();
+        if (com.intellij.psi.util.PsiModificationTracker.getInstance(project).getModificationCount() != revision) {
+            throw new IllegalStateException("分析期间源码或项目结构已发生变化，已停止本次分析。请在编辑完成后重新扫描。");
+        }
+    }
+
+    private Catalog catalogFile(VirtualFile file, int classBudget, int methodBudget) {
+        PsiFile psi = PsiManager.getInstance(project).findFile(file);
+        if (!(psi instanceof PsiJavaFile javaFile)) return new Catalog(List.of(), Map.of());
+        boolean test = ProjectRootManager.getInstance(project).getFileIndex().isInTestSourceContent(file);
+        List<ProjectGraph.GraphClass> result = new ArrayList<>();
+        Map<String, MethodSource> sources = new LinkedHashMap<>();
+        ArrayDeque<PsiClass> queue = new ArrayDeque<>(Arrays.asList(javaFile.getClasses()));
+        while (!queue.isEmpty() && result.size() < classBudget && sources.size() < methodBudget) {
+            ProgressManager.checkCanceled();
+            PsiClass cls = queue.remove();
+            queue.addAll(Arrays.asList(cls.getInnerClasses()));
+            var node = new ProjectGraph.GraphClass();
+            node.id = classId(cls, file);
+            node.name = Objects.toString(cls.getName(), file.getNameWithoutExtension());
+            node.qualifiedName = Objects.toString(cls.getQualifiedName(), node.name);
+            node.kind = classKind(cls);
+            node.file = file.getPath();
+            node.line = lineOf(cls);
+            node.testSource = test;
+            for (PsiMethod method : cls.getMethods()) {
+                ProgressManager.checkCanceled();
+                if (sources.size() >= methodBudget) break;
+                var m = new ProjectGraph.GraphMethod();
+                m.id = methodId(method, node.id);
+                m.name = method.isConstructor() ? node.name : method.getName();
+                m.signature = signature(method);
+                m.file = node.file;
+                m.line = lineOf(method);
+                m.testSource = test;
+                m.publicMethod = method.hasModifierProperty(PsiModifier.PUBLIC);
+                m.endpoint = endpointFor(cls, method);
+                node.methods.add(m);
+                sources.put(m.id, new MethodSource(SmartPointerManager.getInstance(project).createSmartPsiElementPointer(method), javaFile.getModificationStamp()));
+                if (m.endpoint != null && !test) { node.entry = true; node.entryMethodIds.add(m.id); }
+            }
+            result.add(node);
+        }
+        return new Catalog(result, sources);
+    }
+
+    private List<RawCall> analyzeMethod(String id, MethodSource source, int limit) {
+        PsiMethod method = source.pointer.getElement();
+        if (method == null || !method.isValid() || method.getContainingFile().getModificationStamp() != source.fileStamp) {
+            throw new IllegalStateException("源码已变化，请重新扫描。");
+        }
+        List<RawCall> result = new ArrayList<>();
+        PsiCodeBlock body = method.getBody();
+        if (body == null) {
+            OverridingMethodsSearch.search(method, GlobalSearchScope.projectScope(project), true).forEach(implementation -> {
+                ProgressManager.checkCanceled();
+                if (implementation.getBody() == null) return true;
+                String targetKey = methodKey(implementation);
+                String targetClass = classKey(implementation.getContainingClass());
+                var call = new ProjectGraph.CallSite();
+                call.id = id + ":implementation:" + targetKey;
+                call.label = targetClass + "." + implementation.getName() + "()";
+                call.kind = "DISPATCH";
+                call.order = result.size();
+                call.line = lineOf(method);
+                call.branch = "源码实现候选";
+                call.targetLabel = call.label;
+                result.add(new RawCall(call, targetKey, targetClass));
+                return result.size() < limit;
+            });
+            return result;
+        }
+        List<PsiElement> invocations = new ArrayList<>();
+        body.accept(new JavaRecursiveElementWalkingVisitor() {
+            @Override public void visitElement(@NotNull PsiElement element) {
+                ProgressManager.checkCanceled();
+                super.visitElement(element);
+            }
+            @Override public void visitClass(@NotNull PsiClass cls) { /* separate source bodies */ }
+            @Override public void visitMethodCallExpression(@NotNull PsiMethodCallExpression call) { super.visitMethodCallExpression(call); add(call); }
+            @Override public void visitNewExpression(@NotNull PsiNewExpression call) { super.visitNewExpression(call); add(call); }
+            @Override public void visitMethodReferenceExpression(@NotNull PsiMethodReferenceExpression call) { super.visitMethodReferenceExpression(call); add(call); }
+            private void add(PsiElement element) {
+                if (invocations.size() < limit) invocations.add(element);
+                else stopWalking();
+            }
+        });
+        invocations.sort(Comparator.comparingInt(element -> element.getTextRange().getEndOffset()));
+        for (PsiElement invocation : invocations) {
+            ProgressManager.checkCanceled();
+            PsiMethod target = resolveTarget(invocation);
+            var call = new ProjectGraph.CallSite();
+            call.id = id + ":call:" + result.size();
+            call.label = callLabel(invocation, target);
+            call.kind = invocation instanceof PsiNewExpression ? "CONSTRUCTOR" : invocation instanceof PsiMethodReferenceExpression ? "METHOD_REFERENCE" : "CALL";
+            call.order = result.size();
+            call.line = lineOf(invocation);
+            call.branch = branchOf(invocation, method);
+            call.targetLabel = target == null ? call.label : classKey(target.getContainingClass()) + "." + target.getName() + "()";
+            result.add(new RawCall(call, target == null ? null : methodKey(target), target == null ? null : classKey(target.getContainingClass())));
+        }
+        return result;
     }
 
     private String endpointFor(PsiClass psiClass, PsiMethod method) {
@@ -365,24 +382,8 @@ public final class GraphAnalyzer {
     private int lineOf(PsiElement element) {
         PsiFile file = element.getContainingFile();
         if (file == null) return 1;
-        int[] starts = lineStarts.computeIfAbsent(file, source -> {
-            String text = source.getText();
-            int[] offsets = new int[(int) text.chars().filter(character -> character == '\n').count() + 1];
-            int next = 1;
-            for (int offset = 0; offset < text.length(); offset++) {
-                if (text.charAt(offset) == '\n') offsets[next++] = offset + 1;
-            }
-            return offsets;
-        });
-        int line = Arrays.binarySearch(starts, element.getTextOffset());
-        return line >= 0 ? line + 1 : -line - 1;
-    }
-
-    private boolean belongsToMethodBody(PsiElement invocation, PsiMethod sourceMethod) {
-        for (PsiElement current = invocation.getParent(); current != null && current != sourceMethod; current = current.getParent()) {
-            if (current instanceof PsiClass || current instanceof PsiMethod) return false;
-        }
-        return true;
+        var document = PsiDocumentManager.getInstance(project).getDocument(file);
+        return document == null ? 1 : document.getLineNumber(Math.min(element.getTextOffset(), document.getTextLength())) + 1;
     }
 
     private String classId(PsiClass psiClass, VirtualFile file) {
@@ -418,6 +419,7 @@ public final class GraphAnalyzer {
         if (hasAnnotation(psiClass, "Service")) return "Service";
         if (hasAnnotation(psiClass, "Repository")) return "Repository";
         if (hasAnnotation(psiClass, "Component")) return "Component";
+        if (psiClass.isAnnotationType()) return "Annotation";
         if (psiClass.isInterface()) return "Interface";
         if (psiClass.isEnum()) return "Enum";
         if (psiClass.isRecord()) return "Record";
