@@ -1,0 +1,16 @@
+<idea-plugin>
+    <id>dev.viewcode</id>
+    <name>Viewcode</name>
+    <vendor>Viewcode</vendor>
+    <description><![CDATA[
+        <p>Explore Java service call flows as an interactive, collapsible graph.</p>
+        <p>Analysis stays local. Click classes, methods, and call sites to drill into the graph and jump to source.</p>
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+    <depends>com.intellij.java</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <toolWindow id="Viewcode" anchor="right" factoryClass="dev.viewcode.intellij.ui.ViewcodeToolWindowFactory"/>
+    </extensions>
+</idea-plugin>

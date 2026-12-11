@@ -1,0 +1,179 @@
+package dev.viewcode.intellij.ui;
+
+import com.google.gson.Gson;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.diagnostic.Logger;
+import com.intellij.openapi.fileEditor.OpenFileDescriptor;
+import com.intellij.openapi.progress.ProgressIndicator;
+import com.intellij.openapi.progress.ProcessCanceledException;
+import com.intellij.openapi.progress.Task;
+import com.intellij.openapi.project.DumbService;
+import com.intellij.openapi.project.Project;
+import com.intellij.openapi.vfs.LocalFileSystem;
+import com.intellij.openapi.vfs.VirtualFile;
+import com.intellij.openapi.wm.ToolWindow;
+import com.intellij.openapi.wm.ToolWindowFactory;
+import com.intellij.openapi.util.Disposer;
+import com.intellij.ui.content.Content;
+import com.intellij.ui.content.ContentFactory;
+import com.intellij.ui.jcef.JBCefBrowser;
+import com.intellij.ui.jcef.JBCefApp;
+import com.intellij.ui.jcef.JBCefBrowserBase;
+import com.intellij.psi.PsiDocumentManager;
+import com.intellij.ui.jcef.JBCefJSQuery;
+import com.intellij.util.ui.JBUI;
+import dev.viewcode.intellij.graph.GraphAnalyzer;
+import dev.viewcode.intellij.graph.ProjectGraph;
+import org.cef.browser.CefBrowser;
+import org.cef.browser.CefFrame;
+import org.cef.handler.CefLoadHandlerAdapter;
+import org.jetbrains.annotations.NotNull;
+
+import java.io.IOException;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+public final class ViewcodeToolWindowFactory implements ToolWindowFactory {
+    private static final Logger LOG = Logger.getInstance(ViewcodeToolWindowFactory.class);
+    private static final Gson GSON = new Gson();
+
+    @Override
+    public void createToolWindowContent(@NotNull Project project, @NotNull ToolWindow toolWindow) {
+        if (!JBCefApp.isSupported()) {
+            var label = new javax.swing.JLabel("Viewcode 需要 IDEA 自带的 JetBrains Runtime（包含 JCEF）。请恢复默认 IDE Runtime 后重试。");
+            label.setBorder(JBUI.Borders.empty(20));
+            toolWindow.getContentManager().addContent(ContentFactory.getInstance().createContent(label, "", false));
+            return;
+        }
+        JBCefBrowser browser = new JBCefBrowser();
+        Content content = ContentFactory.getInstance().createContent(browser.getComponent(), "", false);
+        toolWindow.getContentManager().addContent(content);
+        browser.getComponent().setBorder(JBUI.Borders.empty());
+
+        JBCefJSQuery query = JBCefJSQuery.create((JBCefBrowserBase) browser);
+        AtomicBoolean disposed = new AtomicBoolean(false);
+        AtomicBoolean analyzing = new AtomicBoolean(false);
+        content.setDisposer(() -> {
+            disposed.set(true);
+            Disposer.dispose(query);
+            Disposer.dispose(browser);
+        });
+
+        query.addHandler(rawMessage -> {
+            try {
+                JsonObject message = JsonParser.parseString(rawMessage).getAsJsonObject();
+                String type = message.has("type") ? message.get("type").getAsString() : "";
+                ApplicationManager.getApplication().invokeLater(() -> {
+                    if (disposed.get() || project.isDisposed()) return;
+                    switch (type) {
+                        case "ready" -> {
+                            Map<String, Object> init = new HashMap<>();
+                            init.put("type", "init");
+                            init.put("projectName", project.getName());
+                            init.put("projectPath", project.getBasePath());
+                            post(browser, init);
+                        }
+                        case "analyze" -> analyze(project, browser, disposed, analyzing);
+                        case "openSource" -> openSource(project, message);
+                        default -> LOG.debug("Unknown Viewcode UI message: " + type);
+                    }
+                });
+                return new JBCefJSQuery.Response("ok");
+            } catch (RuntimeException exception) {
+                LOG.warn("Invalid message from Viewcode UI", exception);
+                return new JBCefJSQuery.Response("invalid message", 1, "invalid message");
+            }
+        });
+
+        String bridgeCall = query.inject("JSON.stringify(message)");
+        String installBridge = "window.viewcodeSendToHost = function(message) { " + bridgeCall + "; };"
+                + "window.viewcodeHostReady = true; window.dispatchEvent(new Event('viewcode-host-ready'));";
+        browser.getJBCefClient().addLoadHandler(new CefLoadHandlerAdapter() {
+            @Override
+            public void onLoadEnd(CefBrowser cefBrowser, CefFrame frame, int httpStatusCode) {
+                if (frame.isMain()) cefBrowser.executeJavaScript(installBridge, cefBrowser.getURL(), 0);
+            }
+        }, browser.getCefBrowser());
+
+        try {
+            browser.loadHTML(bundledPage());
+        } catch (IOException exception) {
+            LOG.warn("Unable to load Viewcode web assets", exception);
+            browser.loadHTML("<html><body style='background:#11141c;color:#eee;font:16px sans-serif;padding:32px'>Viewcode 网页资源加载失败，请重新安装插件并查看 IDEA 日志。</body></html>");
+        }
+    }
+
+    private void analyze(Project project, JBCefBrowser browser, AtomicBoolean disposed, AtomicBoolean analyzing) {
+        if (!analyzing.compareAndSet(false, true)) return;
+        PsiDocumentManager.getInstance(project).commitAllDocuments();
+        new Task.Backgroundable(project, "Analyzing Java source call graph", false) {
+            @Override
+            public void run(@NotNull ProgressIndicator indicator) {
+                try {
+                    DumbService.getInstance(project).waitForSmartMode();
+                    ProjectGraph graph = new GraphAnalyzer(project).analyze(indicator);
+                    Map<String, Object> result = new HashMap<>();
+                    result.put("type", "analysis");
+                    result.put("graph", graph);
+                    ApplicationManager.getApplication().invokeLater(() -> {
+                        if (!disposed.get() && !project.isDisposed()) post(browser, result);
+                    });
+                } catch (ProcessCanceledException cancelled) {
+                    throw cancelled;
+                } catch (Exception exception) {
+                    LOG.warn("Java call graph analysis failed", exception);
+                    ApplicationManager.getApplication().invokeLater(() -> {
+                        if (!disposed.get() && !project.isDisposed()) {
+                            post(browser, Map.of("type", "error", "message", friendlyMessage(exception)));
+                        }
+                    });
+                } finally {
+                    analyzing.set(false);
+                }
+            }
+        }.queue();
+    }
+
+    private void openSource(Project project, JsonObject message) {
+        if (!message.has("file") || !message.has("line")) return;
+        String path = message.get("file").getAsString();
+        int line = Math.max(1, message.get("line").getAsInt());
+        VirtualFile file = LocalFileSystem.getInstance().findFileByPath(path);
+        if (file != null && file.isValid()) new OpenFileDescriptor(project, file, line - 1, 0).navigate(true);
+    }
+
+    private void post(JBCefBrowser browser, Object payload) {
+        String encodedJson = GSON.toJson(GSON.toJson(payload));
+        browser.getCefBrowser().executeJavaScript(
+                "window.viewcodeReceive && window.viewcodeReceive(JSON.parse(" + encodedJson + "));",
+                browser.getCefBrowser().getURL(), 0);
+    }
+
+    private String bundledPage() throws IOException {
+        String html = readResource("web/index.html");
+        String script = readResource("web/assets/viewcode.js").replace("</script", "<\\/script");
+        String css = readResource("web/assets/index.css");
+        // Inline bundled resources so Chromium never has to load ES modules
+        // across file:// origins. Nothing is fetched from a server.
+        return html.replaceAll("<script[^>]*src=\"[^\"]*viewcode\\.js\"[^>]*></script>",
+                        java.util.regex.Matcher.quoteReplacement("<script type=\"module\">" + script + "</script>"))
+                .replaceAll("<link[^>]*href=\"[^\"]*index\\.css\"[^>]*>",
+                        java.util.regex.Matcher.quoteReplacement("<style>" + css + "</style>"));
+    }
+
+    private String readResource(String name) throws IOException {
+        try (var stream = getClass().getClassLoader().getResourceAsStream(name)) {
+            if (stream == null) throw new IOException("Missing bundled resource: " + name);
+            return new String(stream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+    }
+
+    private String friendlyMessage(Throwable throwable) {
+        String message = throwable.getMessage();
+        if (message == null || message.isBlank()) return "解析源码时出现错误，可查看 IDEA 日志了解详情。";
+        return message.length() > 320 ? message.substring(0, 320) + "…" : message;
+    }
+}
