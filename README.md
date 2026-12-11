@@ -4,13 +4,16 @@
 
 ## 安装与使用
 
-1. 在 IDEA 中打开 **Settings → Plugins → 齿轮 → Install Plugin from Disk…**，选择 `build/distributions/viewcode-0.1.2.zip`，按提示重启。
+1. 在 IDEA 中打开 **Settings → Plugins → 齿轮 → Install Plugin from Disk…**，选择 `build/distributions/viewcode-0.1.3.zip`，按提示重启。
 2. 打开一个 Java Maven/Gradle 项目，等待依赖导入与索引完成。
 3. 打开 **View → Tool Windows → Viewcode**。打开面板只读取已导入的 IDEA 模块列表，不自动扫描。先在 **分析模块** 选择一个服务模块，再点击 **开始分析**；只有一个模块时自动选中。扫描只覆盖所选模块；过程中可点击 **取消分析**，修改源码后点击 **重新扫描**。
 4. 分析完成后默认显示第一个入口的类方块和连线，可在顶部“显示入口”切换；该下拉框只筛选已分析的图，扫描范围由“分析模块”控制。分析前显示“分析后可选择入口”。所有层级默认折叠。点击类名前的箭头展示入口/路径方法，再点击方法箭头展示内部调用点。
 5. 展开方法会同时打开它直接调用的目标类。`orderRepository.save()` 这一行连到 `OrderRepository.save(...)`，多个调用方共享同一个类与目标方法。
-6. 没有进一步调用的源码方法不显示展开箭头。点击类名、方法名、调用行或连线跳转到对应源码；滚轮缩放、拖动画布，左下角按钮适应全图。
+6. 没有进一步调用的源码方法不显示展开箭头。点击类名、方法名、调用行或连线跳转到对应源码；滚轮缩放、拖动画布，左下角按钮适应全图。展开/收起保留当前缩放和视角，首次分析结果才自动适应全图。
 7. 切换“分析模块”会清空上一个模块的图，再点击开始分析。新增或调整 Maven/Gradle 模块后，可用旁边的刷新按钮更新模块列表。顶部也可切换入口类、深浅主题、全部收起。建议拉宽工具窗口，或在 IDEA 的工具窗口菜单中切换为独立窗口后放大。
+8. 类与方法旁的 **聚焦** 按钮只保留目标、下游调用以及直接调用方，其他内容隐藏。方法聚焦会隐藏同类中不相关的方法；“退出聚焦”恢复入口视图。
+9. 默认过滤简单 getter、日志、JDK 与常见工具库调用。点击 **已过滤简单调用** 可恢复全部调用，不必重新扫描。只直接返回字段的 getter 会被隐藏，带校验或其他调用的业务 `getOrder()` 保留；未解析到类型的方法不会按名字猜测过滤。
+10. 同一个类里的调用不再绘制绕出方块的连线，调用行显示 **内部方法**，点击标记可跳到该方法源码。`for`、`while`、`do` 循环使用成对的开始/结束行包围调用，内部缩进，嵌套循环继续缩进。循环中的条件调用也属于该源码分组；这不是运行时次数模拟。
 
 兼容基线：IntelliJ IDEA 2026.1，Java 插件，IDEA 默认自带的 JetBrains Runtime（需要 JCEF）。当前安装包不支持 2025.x 及更早的 IDEA。
 
@@ -28,7 +31,7 @@ v0.1.2 修复了 IDEA 返回无源码位置的方法（offset 为 -1）时，查
 
 - Spring MVC / JAX-RS HTTP 入口、定时/消息/事件处理方法、`main`；未发现入口时从 public 方法开始。
 - 源码中的跨类调用、内部方法、重载签名、构造器、递归关系。接口抽象方法下展示项目源码实现候选，再继续追踪实现体；候选不代表运行时一定采用。
-- 方法调用按源码结构排列，显示行号、if/else 条件、switch、循环、try/catch 上下文。Lambda 和方法引用标注延迟执行。
+- 方法调用按源码结构排列，显示行号、if/else 条件、switch、try/catch 上下文；循环调用以边界行和缩进分组。Lambda 和方法引用标注延迟执行。
 - 其他调用方以虚线加入当前流程，便于看出共享方法。类折叠后汇总类间关系；类内部连线只在展开后出现。
 - 运行时不启动项目、不上传代码；网页资源均打包在插件内。
 
@@ -57,7 +60,7 @@ npm test
 npm run test:e2e
 ```
 
-产物：`build/distributions/viewcode-0.1.2.zip`。`gradlew runIde --args="/path/to/java/project"` 可启动隔离的插件开发实例。Unix 先执行 `chmod +x gradlew`；IDE 路径也可通过完整引用参数 `'-Pintellij.localPath=...'` 指定。
+产物：`build/distributions/viewcode-0.1.3.zip`。`gradlew runIde --args="/path/to/java/project"` 可启动隔离的插件开发实例。Unix 先执行 `chmod +x gradlew`；IDE 路径也可通过完整引用参数 `'-Pintellij.localPath=...'` 指定。
 
 端到端测试默认使用 Windows 已安装 Edge；其他平台可设置 `VIEWCODE_TEST_BROWSER` 为 Chromium 系浏览器可执行文件路径。先运行 Java 测试生成真实 PSI 示例图，再运行 UI 测试；截图与图数据位于 `build/verification/`。
 

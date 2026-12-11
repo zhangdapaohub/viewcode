@@ -1,7 +1,8 @@
 import type { Edge, Node } from "@xyflow/react";
-import type { CallSite, GraphClass, GraphMethod, ProjectGraph } from "../types";
+import type { CallSite, GraphClass, GraphFocus, GraphMethod, ProjectGraph } from "../types";
 import type { ClassNodeData } from "./ClassNode";
 import { layoutGraph } from "./layout";
+import { callRows } from "./calls";
 
 const MAX_VISIBLE_CLASSES = 120;
 const MAX_VISIBLE_METHODS = 1_200;
@@ -23,6 +24,7 @@ export function buildVisibleGraph(
   onToggleClass: (id: string) => void,
   onToggleMethod: (id: string) => void,
   onJump: (file: string, line: number) => void,
+  options: { focus?: GraphFocus | null; onFocus?: (focus: GraphFocus) => void } = {},
 ): { nodes: Node<ClassNodeData>[]; edges: Edge[]; overflow: number } {
   const classById = new Map(graph.classes.map((classNode) => [classNode.id, classNode]));
   const methodById = new Map<string, { graphClass: GraphClass; method: GraphMethod }>();
@@ -30,7 +32,10 @@ export function buildVisibleGraph(
     for (const method of graphClass.methods) methodById.set(method.id, { graphClass, method });
   }
 
-  const roots = selectedRoot === "all" ? graph.entryClassIds : [selectedRoot];
+  const focus = options.focus;
+  const focusClass = focus?.kind === "class" ? focus.id : focus ? methodById.get(focus.id)?.graphClass.id : undefined;
+  const roots = focus ? (focusClass ? [focusClass] : []) : selectedRoot === "all" ? graph.entryClassIds : [selectedRoot];
+  const focusSeeds = new Set<string>();
   const reachableClasses = new Set<string>();
   const reachableMethods = new Set<string>();
   const reachableLinks: CallLink[] = [];
@@ -48,13 +53,14 @@ export function buildVisibleGraph(
   for (const rootId of roots) {
     const root = classById.get(rootId);
     if (!root) continue;
-    const rootMethodIds = root.entryMethodIds.length
+    const rootMethodIds = focus?.kind === "method" ? [focus.id] : focus?.kind === "class" ? root.methods.map(method => method.id) : root.entryMethodIds.length
       ? root.entryMethodIds
       : root.methods.filter((method) => method.publicMethod).map((method) => method.id);
     for (const methodId of rootMethodIds) {
       const target = methodById.get(methodId);
       if (target && !reachableMethods.has(methodId) && admit(rootId, methodId)) {
         reachableMethods.add(methodId);
+        focusSeeds.add(methodId);
         queue.push({ classId: rootId, method: target.method, depth: 0 });
       }
     }
@@ -62,7 +68,7 @@ export function buildVisibleGraph(
 
   // Additional callers enter as context. Opening one of their methods must
   // reveal that whole method's outbound source calls as well.
-  for (const methodId of openMethods) {
+  for (const methodId of focus ? [] : openMethods) {
     const source = methodById.get(methodId);
     if (!source || reachableMethods.has(methodId) || !admit(source.graphClass.id, methodId)) continue;
     reachableClasses.add(source.graphClass.id);
@@ -108,7 +114,7 @@ export function buildVisibleGraph(
     if (!graphClass) continue;
     const ids = new Set([...reachableMethods].filter((id) => methodById.get(id)?.graphClass.id === classId));
     for (const id of graphClass.entryMethodIds) if (reachableMethods.has(id)) ids.add(id);
-    if (ids.size === 0) {
+    if (ids.size === 0 && !focus) {
       for (const method of graphClass.methods.filter((item) => item.publicMethod)) ids.add(method.id);
     }
     const methods = [...ids].map((id) => methodById.get(id)?.method).filter((method): method is GraphMethod => Boolean(method));
@@ -119,6 +125,7 @@ export function buildVisibleGraph(
   const visibleClasses = new Set(reachableClasses);
   const contextLinks: CallLink[] = [];
   for (const methodId of reachableMethods) {
+    if (focus && !focusSeeds.has(methodId)) continue;
     for (const link of incomingCalls.get(methodId) ?? []) {
       if (reachableMethods.has(link.sourceMethod.id)) continue;
       if (!classById.has(link.sourceClassId)) continue;
@@ -159,9 +166,11 @@ export function buildVisibleGraph(
 
   const nodes: Node<ClassNodeData>[] = visibleClassIds.map((classId) => {
     const graphClass = classById.get(classId)!;
-    const methods = visibleMethods.get(classId) ?? [];
+    const methods = (visibleMethods.get(classId) ?? []).map(method => focus && !reachableMethods.has(method.id)
+      ? { ...method, calls: method.calls.filter(call => contextLinks.some(link => link.call.id === call.id)) }
+      : method);
     const height = expandedClasses.has(classId)
-      ? 104 + methods.reduce((total, method) => total + 52 + (method.endpoint ? 26 : 0) + (openMethods.has(method.id) ? 38 + method.calls.length * 34 : 0), 0)
+      ? 104 + methods.reduce((total, method) => total + 52 + (method.endpoint ? 26 : 0) + (openMethods.has(method.id) ? 38 + callRows(method.calls).reduce((sum, row) => sum + (row.kind === "call" ? 34 : 28), 0) : 0), 0)
       : 106;
     return {
       id: classId,
@@ -180,6 +189,8 @@ export function buildVisibleGraph(
         onToggleClass,
         onToggleMethod,
         onJump,
+        onFocus: options.onFocus ?? (() => {}),
+        focus: focus ?? null,
       },
     };
   });
@@ -207,7 +218,7 @@ export function buildVisibleGraph(
     if (!visibleClasses.has(link.sourceClassId)) continue;
     const target = link.call.targetMethodId ? methodById.get(link.call.targetMethodId) : undefined;
     if (!target || !visibleClasses.has(target.graphClass.id)) continue;
-    if (link.sourceClassId === target.graphClass.id && !expandedClasses.has(link.sourceClassId)) continue;
+    if (link.sourceClassId === target.graphClass.id) continue;
     const sourceMethods = visibleMethods.get(link.sourceClassId) ?? [];
     const sourceShown = sourceMethods.some((method) => method.id === link.sourceMethod.id);
     if (link.context) {

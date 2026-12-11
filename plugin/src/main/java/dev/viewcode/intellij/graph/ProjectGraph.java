@@ -36,6 +36,7 @@ public final class ProjectGraph {
         public boolean publicMethod;
         public boolean testSource;
         public String endpoint;
+        public String noiseReason;
         public List<CallSite> calls = new ArrayList<>();
     }
 
@@ -46,10 +47,20 @@ public final class ProjectGraph {
         public int order;
         public int line;
         public String branch;
+        public List<LoopContext> loops = new ArrayList<>();
+        public String noiseReason;
         public String targetMethodId;
         public String targetClassId;
         public String targetLabel;
         public boolean external;
         public String externalReason;
+    }
+
+    public static final class LoopContext {
+        public String id;
+        public String kind;
+        public String header;
+        public int line;
+        public int endLine;
     }
 }

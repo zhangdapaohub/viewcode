@@ -13,6 +13,7 @@ import com.intellij.psi.search.FilenameIndex;
 import com.intellij.psi.search.GlobalSearchScope;
 import com.intellij.psi.search.searches.OverridingMethodsSearch;
 import com.intellij.psi.util.PsiTreeUtil;
+import com.intellij.psi.util.PropertyUtilBase;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.*;
@@ -190,6 +191,7 @@ public final class GraphAnalyzer {
                 m.testSource = test;
                 m.publicMethod = method.hasModifierProperty(PsiModifier.PUBLIC);
                 m.endpoint = endpointFor(cls, method);
+                m.noiseReason = noiseReason(method);
                 node.methods.add(m);
                 sources.put(m.id, new MethodSource(SmartPointerManager.getInstance(project).createSmartPsiElementPointer(method), javaFile.getModificationStamp()));
                 if (m.endpoint != null && !test) { node.entry = true; node.entryMethodIds.add(m.id); }
@@ -251,6 +253,8 @@ public final class GraphAnalyzer {
             call.order = result.size();
             call.line = lineOf(invocation);
             call.branch = branchOf(invocation, method);
+            call.loops = loopsOf(invocation, method, id);
+            call.noiseReason = target == null ? null : noiseReason(target);
             call.targetLabel = target == null ? call.label : classKey(target.getContainingClass()) + "." + target.getName() + "()";
             PsiFile targetFile = target == null ? null : target.getContainingFile();
             VirtualFile targetVirtualFile = targetFile == null ? null : targetFile.getVirtualFile();
@@ -396,11 +400,65 @@ public final class GraphAnalyzer {
                 else if (statement.getElseBranch() != null && statement.getElseBranch().getTextRange().contains(invocation.getTextRange())) context.add("else: " + condition);
             }
             if (current instanceof PsiSwitchStatement || current instanceof PsiSwitchExpression) context.add("switch 分支");
-            if (current instanceof PsiLoopStatement) context.add("循环");
             if (current instanceof PsiCatchSection) context.add("catch 异常分支");
             if (current instanceof PsiTryStatement) context.add("try 语句");
         }
         return context.isEmpty() ? null : String.join(" ← ", context);
+    }
+
+    private List<ProjectGraph.LoopContext> loopsOf(PsiElement invocation, PsiMethod method, String methodId) {
+        List<ProjectGraph.LoopContext> result = new ArrayList<>();
+        for (PsiElement current = invocation.getParent(); current != null && current != method; current = current.getParent()) {
+            if (!(current instanceof PsiLoopStatement loop)) continue;
+            var context = new ProjectGraph.LoopContext();
+            context.id = methodId + ":loop:" + loop.getTextRange().getStartOffset();
+            context.kind = loop instanceof PsiForStatement || loop instanceof PsiForeachStatement ? "for"
+                    : loop instanceof PsiDoWhileStatement ? "do" : "while";
+            if (loop instanceof PsiDoWhileStatement statement) {
+                context.header = "do … while (" + (statement.getCondition() == null ? "?" : statement.getCondition().getText()) + ")";
+            } else {
+                int headerLength = loop.getBody() == null ? loop.getTextLength()
+                        : loop.getBody().getTextRange().getStartOffset() - loop.getTextRange().getStartOffset();
+                context.header = loop.getText().substring(0, Math.min(headerLength, 200)).replaceAll("\\s+", " ").trim();
+            }
+            context.line = lineOf(loop);
+            PsiFile file = loop.getContainingFile();
+            var document = PsiDocumentManager.getInstance(project).getDocument(file);
+            context.endLine = document == null ? context.line : document.getLineNumber(
+                    Math.max(0, Math.min(loop.getTextRange().getEndOffset() - 1, document.getTextLength()))) + 1;
+            result.add(context);
+        }
+        Collections.reverse(result);
+        return result;
+    }
+
+    /** Classify infrastructure and actual property reads, never just names like getOrder(). */
+    private String noiseReason(PsiMethod method) {
+        PsiClass owner = method.getContainingClass();
+        String name = owner == null ? "" : Objects.toString(owner.getQualifiedName(), "");
+        if (name.startsWith("org.slf4j.") || name.startsWith("org.apache.logging.log4j.")
+                || name.startsWith("org.apache.log4j.") || name.startsWith("ch.qos.logback.")
+                || name.startsWith("java.util.logging.")) return "日志调用";
+        if (name.startsWith("java.") || name.startsWith("javax.") || name.startsWith("jdk.")
+                || name.startsWith("kotlin.")) return "基础库调用";
+        if (name.startsWith("org.apache.commons.lang.") || name.startsWith("org.apache.commons.lang3.")
+                || name.startsWith("org.apache.commons.collections.") || name.startsWith("org.apache.commons.collections4.")
+                || name.startsWith("com.google.common.")) return "基础库调用";
+        if (method.getParameterList().getParametersCount() == 0 && !method.isConstructor()) {
+            PsiCodeBlock body = method.getBody();
+            if (body != null && body.getStatements().length == 1
+                    && body.getStatements()[0] instanceof PsiReturnStatement statement
+                    && statement.getReturnValue() instanceof PsiReferenceExpression reference
+                    && reference.resolve() instanceof PsiField
+                    && PropertyUtilBase.hasGetterName(method)) return "字段 getter";
+            if (method.getTextOffset() < 0 && (method.getNavigationElement() instanceof PsiField
+                    || method.getNavigationElement() instanceof PsiRecordComponent)) return "字段 getter";
+            if (owner != null && owner.isRecord() && method.getBody() == null
+                    && Arrays.stream(owner.getRecordComponents()).anyMatch(component -> component.getName().equals(method.getName()))) return "字段 getter";
+            if (owner != null && method.getTextOffset() < 0 && PropertyUtilBase.hasGetterName(method)
+                    && PropertyUtilBase.findPropertyFieldByMember(method) != null) return "字段 getter";
+        }
+        return null;
     }
 
     int lineOf(PsiElement element) {

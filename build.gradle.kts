@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "dev.viewcode"
-version = "0.1.2"
+version = "0.1.3"
 
 repositories {
     mavenCentral()
@@ -78,7 +78,7 @@ intellijPlatform {
         ideaVersion {
             sinceBuild = "261"
         }
-        changeNotes = "Select a service module before analysis, keep calls within module boundaries, and handle generated methods without source offsets."
+        changeNotes = "Keep zoom when expanding, filter infrastructure calls, focus classes and methods, label internal calls, and group loop calls."
     }
 }
 

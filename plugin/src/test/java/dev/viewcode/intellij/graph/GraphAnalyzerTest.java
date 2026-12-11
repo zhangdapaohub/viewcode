@@ -16,6 +16,80 @@ import static org.junit.jupiter.api.Assertions.*;
 /** PSI integration coverage for the source graph projection used by the UI. */
 public final class GraphAnalyzerTest extends LightJavaCodeInsightFixtureTestCase5 {
     @Test
+    public void classifiesSimpleGettersAndLoggingWithoutHidingBusinessGetMethods() {
+        getFixture().addFileToProject("org/slf4j/Logger.java", "package org.slf4j; public interface Logger { void info(String message); }");
+        getFixture().addFileToProject("demo/Bean.java", """
+                package demo;
+                public class Bean {
+                  private String name;
+                  public String getName() { return name; }
+                  public String getOrder() { validate(); return name; }
+                  private void validate() {}
+                }
+                """);
+        getFixture().addFileToProject("demo/Flow.java", """
+                package demo;
+                public class Flow {
+                  Bean bean;
+                  org.slf4j.Logger log;
+                  public void run() {
+                    log.info(bean.getName());
+                    String.format("%s", bean.getName());
+                    bean.getOrder();
+                    internal();
+                  }
+                  private void internal() {}
+                }
+                """);
+        var graph = new GraphAnalyzer(getFixture().getProject()).analyze(new EmptyProgressIndicator());
+        var run = graph.classes.stream().flatMap(c -> c.methods.stream()).filter(m -> m.name.equals("run")).findFirst().orElseThrow();
+        assertEquals("字段 getter", run.calls.stream().filter(c -> c.label.equals("bean.getName()")).findFirst().orElseThrow().noiseReason);
+        assertEquals("日志调用", run.calls.stream().filter(c -> c.label.equals("log.info()")).findFirst().orElseThrow().noiseReason);
+        assertEquals("基础库调用", run.calls.stream().filter(c -> c.label.equals("String.format()")).findFirst().orElseThrow().noiseReason);
+        assertNull(run.calls.stream().filter(c -> c.label.equals("bean.getOrder()")).findFirst().orElseThrow().noiseReason);
+        assertNull(run.calls.stream().filter(c -> c.label.equals("internal()")).findFirst().orElseThrow().noiseReason);
+        assertNotNull(run.calls.stream().filter(c -> c.label.equals("internal()")).findFirst().orElseThrow().targetMethodId);
+    }
+
+    @Test
+    public void exportsNestedAndAdjacentLoopIdentitiesAndSourceRanges() throws Exception {
+        getFixture().addFileToProject("demo/LoopFlow.java", """
+                package demo;
+                public class LoopFlow {
+                  public void run() {
+                    before();
+                    for (int i = 0; i < 2; i++) {
+                      step();
+                      while (running()) { save(); }
+                    }
+                    for (String value : values()) { save(); }
+                    do { step(); } while (running());
+                    after();
+                  }
+                  private void before() {}
+                  private void step() {}
+                  private void save() {}
+                  private void after() {}
+                  private boolean running() { return false; }
+                  private String[] values() { return null; }
+                }
+                """);
+        var graph = new GraphAnalyzer(getFixture().getProject()).analyze(new EmptyProgressIndicator());
+        var run = graph.classes.get(0).methods.stream().filter(m -> m.name.equals("run")).findFirst().orElseThrow();
+        var nested = run.calls.stream().filter(c -> c.label.equals("save()") && c.loops.size() == 2).findFirst().orElseThrow();
+        assertEquals(java.util.List.of("for", "while"), nested.loops.stream().map(loop -> loop.kind).toList());
+        assertEquals(5, nested.loops.get(0).line);
+        assertEquals(8, nested.loops.get(0).endLine);
+        assertTrue(run.calls.stream().filter(c -> c.label.equals("before()") || c.label.equals("after()")).allMatch(c -> c.loops.isEmpty()));
+        var otherFor = run.calls.stream().filter(c -> c.label.equals("save()") && c.loops.size() == 1).findFirst().orElseThrow();
+        assertNotEquals(nested.loops.get(0).id, otherFor.loops.get(0).id);
+        assertTrue(run.calls.stream().anyMatch(c -> c.loops.stream().anyMatch(loop -> loop.kind.equals("do"))));
+        assertTrue(run.calls.stream().noneMatch(c -> c.branch != null && c.branch.contains("循环")));
+        Files.createDirectories(Path.of("build/verification"));
+        Files.writeString(Path.of("build/verification/loops-graph.json"), new Gson().toJson(graph));
+    }
+
+    @Test
     public void generatedMethodsWithoutOffsetsUseSourceNavigationOrDeclaringClass() {
         var file = (com.intellij.psi.PsiJavaFile) getFixture().addFileToProject("demo/Generated.java", """
                 package demo;

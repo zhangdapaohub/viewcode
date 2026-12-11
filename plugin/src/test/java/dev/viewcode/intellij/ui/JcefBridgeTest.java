@@ -41,6 +41,10 @@ public class JcefBridgeTest extends LightJavaCodeInsightFixtureTestCase5 {
         assertNotNull(browser, "JCEF must be supported by the test JetBrains Runtime");
         var query = JBCefJSQuery.create((JBCefBrowserBase) browser);
         Disposer.register(getFixture().getTestRootDisposable(), query);
+        var diagnosticQuery = JBCefJSQuery.create((JBCefBrowserBase) browser);
+        Disposer.register(getFixture().getTestRootDisposable(), diagnosticQuery);
+        AtomicReference<String> pageState = new AtomicReference<>();
+        diagnosticQuery.addHandler(value -> { pageState.set(value); return new JBCefJSQuery.Response("ok"); });
         AtomicReference<String> result = new AtomicReference<>();
         query.addHandler(value -> { result.set(value); return new JBCefJSQuery.Response("ok"); });
         ApplicationManager.getApplication().invokeAndWait(() -> {
@@ -49,6 +53,7 @@ public class JcefBridgeTest extends LightJavaCodeInsightFixtureTestCase5 {
         });
         long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(60);
         while (System.nanoTime() < deadline) {
+            browser.getCefBrowser().executeJavaScript(diagnosticQuery.inject("JSON.stringify({text:document.body?.innerText,viewport:document.querySelector('.react-flow__viewport')?.getAttribute('style'),nodes:Array.from(document.querySelectorAll('.react-flow__node')).map(n=>({style:n.getAttribute('style'),text:n.innerText}))})"), "", 0);
             browser.getCefBrowser().executeJavaScript("""
                 (() => {
                   if (!document.querySelector('.vc-class')) {
@@ -60,14 +65,17 @@ public class JcefBridgeTest extends LightJavaCodeInsightFixtureTestCase5 {
                     const button = Array.from(document.querySelectorAll('button')).find(b => b.getAttribute('aria-label') === name);
                     if (button) { button.click(); return; }
                   }
-                  if (!document.querySelector('.vc-call-name')) return;
+                  if (!document.querySelector('.vc-call-name')) {
+                    document.querySelector('.react-flow__controls-fitview')?.click();
+                    return;
+                  }
                   document.querySelector('.vc-call-name').click();
                 """ + query.inject("JSON.stringify({nodes:document.querySelectorAll('.vc-class').length,calls:Array.from(document.querySelectorAll('.vc-call-name')).map(e=>e.textContent),leaf:!Array.from(document.querySelectorAll('button')).some(b=>b.getAttribute('aria-label')==='展开 save()')})") + "; })();", "", 0);
             ApplicationManager.getApplication().invokeAndWait(() -> {});
             if (result.get() != null) break;
             Thread.sleep(50);
         }
-        assertNotNull(result.get(), "JCEF did not render source graph; URL=" + browser.getCefBrowser().getURL());
+        assertNotNull(result.get(), "JCEF did not render source graph; URL=" + browser.getCefBrowser().getURL() + "; state=" + pageState.get());
         assertTrue(result.get().contains("repo.save()"), result.get());
         assertTrue(result.get().contains("\"leaf\":true"), result.get());
         AtomicReference<String> openedFile = new AtomicReference<>();
