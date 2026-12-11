@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
   BackgroundVariant,
@@ -13,9 +13,10 @@ import {
   useNodesState,
   useReactFlow,
 } from "@xyflow/react";
-import type { GraphClass, GraphMethod, HostMessage, ProjectGraph, ServiceModule } from "../types";
+import type { GraphClass, GraphFocus, GraphMethod, HostMessage, ProjectGraph, ServiceModule } from "../types";
 import { ClassNode, type ClassNodeData } from "./ClassNode";
 import { buildVisibleGraph } from "./graph";
+import { filterNoise } from "./calls";
 
 const nodeTypes: NodeTypes = { classNode: ClassNode };
 
@@ -33,8 +34,21 @@ function AppContent() {
   const [analysisState, setAnalysisState] = useState<"idle" | "working" | "ready" | "error">("idle");
   const [error, setError] = useState("");
   const [darkMode, setDarkMode] = useState(true);
+  const [hideNoise, setHideNoise] = useState(true);
+  const [focus, setFocus] = useState<GraphFocus | null>(null);
   const [progress, setProgress] = useState("");
+  const fittedGraph = useRef<ProjectGraph | null>(null);
+  const layoutAnchor = useRef<string | null>(null);
+  const setFocusTarget = useCallback((target: GraphFocus) => {
+    setFocus(target);
+    const owner = graph?.classes.find(item => target.kind === "class" ? item.id === target.id : item.methods.some(method => method.id === target.id));
+    if (owner) {
+      layoutAnchor.current = owner.id;
+      if (target.kind === "method") setExpandedClasses(current => new Set(current).add(owner.id));
+    }
+  }, [graph]);
   const toggleClass = useCallback((id: string) => {
+    layoutAnchor.current = id;
     setExpandedClasses((current) => {
       const next = new Set(current);
       if (next.has(id)) next.delete(id); else next.add(id);
@@ -43,6 +57,7 @@ function AppContent() {
     setSelectedMethod(null);
   }, []);
   const toggleMethod = useCallback((id: string) => {
+    layoutAnchor.current = graph?.classes.find(item => item.methods.some(method => method.id === id))?.id ?? null;
     const isOpen = openMethods.has(id);
     setOpenMethods((current) => {
       const next = new Set(current);
@@ -60,18 +75,32 @@ function AppContent() {
   const jumpToSource = useCallback((file: string, line: number) => {
     window.viewcodeSendToHost?.({ type: "openSource", file, line });
   }, []);
-  const visible = useMemo(() => graph ? buildVisibleGraph(
-    graph, selectedRoot, expandedClasses, openMethods, toggleClass, toggleMethod, jumpToSource,
+  const filteredGraph = useMemo(() => graph ? filterNoise(graph, hideNoise) : null, [graph, hideNoise]);
+  const visible = useMemo(() => filteredGraph ? buildVisibleGraph(
+    filteredGraph, selectedRoot, expandedClasses, openMethods, toggleClass, toggleMethod, jumpToSource,
+    { focus, onFocus: setFocusTarget },
   ) : { nodes: [] as Node<ClassNodeData>[], edges: [] as Edge[], overflow: 0 },
-  [graph, selectedRoot, expandedClasses, openMethods, toggleClass, toggleMethod, jumpToSource]);
+  [filteredGraph, selectedRoot, expandedClasses, openMethods, toggleClass, toggleMethod, jumpToSource, focus, setFocusTarget]);
   const [nodes, setNodes, onNodesChange] = useNodesState<Node<ClassNodeData>>(visible.nodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>(visible.edges);
   useEffect(() => {
-    setNodes(visible.nodes);
+    const anchor = layoutAnchor.current;
+    layoutAnchor.current = null;
+    setNodes(current => {
+      const previous = current.find(node => node.id === anchor);
+      const next = visible.nodes.find(node => node.id === anchor);
+      if (!previous || !next) return visible.nodes;
+      const delta = { x: previous.position.x - next.position.x, y: previous.position.y - next.position.y };
+      return visible.nodes.map(node => ({ ...node, position: { x: node.position.x + delta.x, y: node.position.y + delta.y } }));
+    });
     setEdges(visible.edges);
-    const timer = window.setTimeout(() => reactFlow.fitView({ padding: 0.18, duration: 240 }), 80);
+  }, [visible.nodes, visible.edges, setNodes, setEdges]);
+  useEffect(() => {
+    if (!graph || fittedGraph.current === graph) return;
+    fittedGraph.current = graph;
+    const timer = window.setTimeout(() => reactFlow.fitView({ padding: 0.18, duration: 240 }), 100);
     return () => window.clearTimeout(timer);
-  }, [visible.nodes, visible.edges, reactFlow, setNodes, setEdges]);
+  }, [graph, reactFlow]);
 
   const analyze = useCallback(() => {
     if (!selectedModule) return;
@@ -82,6 +111,8 @@ function AppContent() {
   }, [selectedModule]);
 
   const clearGraph = useCallback(() => {
+    layoutAnchor.current = null;
+    setFocus(null);
     setGraph(null);
     setSelectedRoot("all");
     setExpandedClasses(new Set());
@@ -105,6 +136,8 @@ function AppContent() {
         setProjectPath(message.projectPath || "");
         setAnalysisState("idle");
       } else if (message.type === "analysis" && message.graph) {
+        layoutAnchor.current = null;
+        setFocus(null);
         setGraph(message.graph);
         setProjectName(message.graph.projectName || "Viewcode");
         setProjectPath(message.graph.projectPath || "");
@@ -132,8 +165,8 @@ function AppContent() {
     };
   }, [clearGraph]);
 
-  const entryOptions = graph?.entryClassIds.map((id) => graph.classes.find((item) => item.id === id)).filter((item): item is GraphClass => Boolean(item)) ?? [];
-  const callCount = graph?.classes.reduce((sum, item) => sum + item.methods.reduce((sub, method) => sub + method.calls.length, 0), 0) ?? 0;
+  const entryOptions = filteredGraph?.entryClassIds.map((id) => filteredGraph.classes.find((item) => item.id === id)).filter((item): item is GraphClass => Boolean(item)) ?? [];
+  const callCount = filteredGraph?.classes.reduce((sum, item) => sum + item.methods.reduce((sub, method) => sub + method.calls.length, 0), 0) ?? 0;
 
   return (
     <main className={`vc-app ${darkMode ? "theme-dark" : "theme-light"}`}>
@@ -150,9 +183,10 @@ function AppContent() {
           <button type="button" className="vc-icon-button" onClick={() => setDarkMode((value) => !value)} aria-label="切换主题">
             {darkMode ? "☼" : "◐"}
           </button>
-          <button type="button" className="vc-action-button subtle" onClick={() => { setExpandedClasses(new Set()); setOpenMethods(new Set()); setSelectedMethod(null); }}>
+          <button type="button" className="vc-action-button subtle" onClick={() => { layoutAnchor.current = null; setExpandedClasses(new Set()); setOpenMethods(new Set()); setSelectedMethod(null); setFocus(null); }}>
             全部收起
           </button>
+          {focus && <button type="button" className="vc-action-button" onClick={() => setFocus(null)}>退出聚焦</button>}
           {analysisState === "working" && <button type="button" className="vc-action-button" onClick={() => window.viewcodeSendToHost?.({ type: "cancel" })}>取消分析</button>}
           <button type="button" className="vc-action-button primary" onClick={analyze} disabled={analysisState === "working" || !selectedModule}>
             <span className={`vc-scan-icon ${analysisState === "working" ? "spinning" : ""}`}>↻</span>
@@ -176,13 +210,19 @@ function AppContent() {
           </div>
           <div className="vc-flow-picker">
             <label className="vc-picker-label" htmlFor="entry-display">显示入口</label>
-            <select id="entry-display" title="仅筛选已分析调用图的显示入口，不改变源码扫描范围" value={selectedRoot} onChange={(event) => { setSelectedRoot(event.target.value); setExpandedClasses(new Set()); setOpenMethods(new Set()); setSelectedMethod(null); }} disabled={!graph || entryOptions.length === 0}>
+            <select id="entry-display" title="仅筛选已分析调用图的显示入口，不改变源码扫描范围" value={selectedRoot} onChange={(event) => { layoutAnchor.current = null; setSelectedRoot(event.target.value); setExpandedClasses(new Set()); setOpenMethods(new Set()); setSelectedMethod(null); setFocus(null); }} disabled={!graph || entryOptions.length === 0}>
               {!graph && <option value="all">分析后可选择入口</option>}
               {graph && entryOptions.length === 0 && <option value="all">未识别到入口</option>}
               {entryOptions.length > 1 && <option value="all">所有入口 · {entryOptions.length}</option>}
               {entryOptions.map((item) => <option key={item.id} value={item.id}>{item.name}{item.kind ? ` · ${item.kind}` : ""}</option>)}
             </select>
           </div>
+          {graph && <button type="button" className={`vc-noise-toggle ${hideNoise ? "is-active" : ""}`} aria-pressed={hideNoise}
+            title="默认隐藏简单 getter、日志及 JDK/常见工具库调用；点击显示全部"
+            onClick={() => { setHideNoise(value => !value); setFocus(null); }}>
+            {hideNoise ? "已过滤简单调用" : "显示全部调用"}
+          </button>}
+          {focus && <span className="vc-focus-status">聚焦：{focus.kind === "class" ? graph?.classes.find(item => item.id === focus.id)?.name : graph?.classes.flatMap(item => item.methods).find(item => item.id === focus.id)?.signature}</span>}
           <div className="vc-graph-stats">
             {graph && <>
               <span><b>{visible.nodes.length}</b> 个类</span>

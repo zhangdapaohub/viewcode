@@ -1,6 +1,7 @@
 import { memo, useLayoutEffect } from "react";
 import { Handle, Position, useUpdateNodeInternals, type NodeProps } from "@xyflow/react";
-import type { GraphClass, GraphMethod } from "../types";
+import type { GraphClass, GraphFocus, GraphMethod } from "../types";
+import { callRows } from "./calls";
 
 export interface ClassNodeData extends Record<string, unknown> {
   graphClass: GraphClass;
@@ -13,6 +14,8 @@ export interface ClassNodeData extends Record<string, unknown> {
   onToggleClass: (id: string) => void;
   onToggleMethod: (id: string) => void;
   onJump: (file: string, line: number) => void;
+  onFocus: (focus: GraphFocus) => void;
+  focus: GraphFocus | null;
 }
 
 function ClassNodeView({ data }: NodeProps & { data: ClassNodeData }) {
@@ -27,7 +30,7 @@ function ClassNodeView({ data }: NodeProps & { data: ClassNodeData }) {
   const leaf = data.outgoingCount === 0;
   const kindTone = model.kind.toLowerCase();
   return (
-    <article className={`vc-class ${data.expanded ? "is-expanded" : ""} ${data.contextOnly ? "is-context" : ""}`}>
+    <article className={`vc-class ${data.expanded ? "is-expanded" : ""} ${data.contextOnly ? "is-context" : ""} ${data.focus?.kind === "class" && data.focus.id === model.id ? "is-focused" : ""}`}>
       <Handle type="target" position={Position.Left} id={`class:${model.id}`} className="vc-handle" />
       <div className="vc-class-head">
         {expandable ? (
@@ -46,6 +49,8 @@ function ClassNodeView({ data }: NodeProps & { data: ClassNodeData }) {
           <span className="vc-class-title">{model.name}</span>
           {model.entry && <span className="vc-entry-marker">ENTRY</span>}
         </button>
+        <button type="button" className="vc-focus-button nodrag" aria-label={`聚焦类 ${model.name}`} title="只显示这个类、下游调用和直接调用方"
+          onClick={(event) => { event.stopPropagation(); data.onFocus({ kind: "class", id: model.id }); }}>聚焦</button>
         <span className="vc-incoming" title="可视流程中不同的调用类数量（不含自身）">↙ {data.incomingCount}</span>
         <Handle type="source" position={Position.Right} id={`class:${model.id}`} className="vc-handle" />
       </div>
@@ -61,7 +66,7 @@ function ClassNodeView({ data }: NodeProps & { data: ClassNodeData }) {
           ) : data.methods.map((method) => {
             const open = data.openMethods.has(method.id);
             return (
-              <section className="vc-method" key={method.id}>
+              <section className={`vc-method ${data.focus?.kind === "method" && data.focus.id === method.id ? "is-focused" : ""}`} key={method.id}>
                 <Handle type="target" position={Position.Left} id={`method:${method.id}`} className="vc-method-handle" />
                 <Handle type="source" position={Position.Right} id={`method:${method.id}`} className="vc-method-handle" />
                 <div className="vc-method-head">
@@ -79,23 +84,37 @@ function ClassNodeView({ data }: NodeProps & { data: ClassNodeData }) {
                   <button className="vc-method-name" title={method.signature} type="button" onClick={() => data.onJump(method.file, method.line)}>
                     {method.signature}
                   </button>
+                  <button type="button" className="vc-focus-button nodrag" aria-label={`聚焦方法 ${method.signature}`} title="只显示这个方法、下游调用和直接调用方"
+                    onClick={(event) => { event.stopPropagation(); data.onFocus({ kind: "method", id: method.id }); }}>聚焦</button>
                   <span className="vc-method-line">L{method.line}</span>
                 </div>
                 {method.endpoint && <div className="vc-route">{method.endpoint}</div>}
                 {open && (
                   <div className="vc-call-list">
-                    {method.calls.length === 0 ? <span className="vc-no-calls">无进一步方法调用</span> : method.calls.map((call) => (
-                      <div className={`vc-call ${call.branch ? "has-branch" : ""}`} key={call.id}>
-                        <Handle type="source" position={Position.Right} id={`call:${call.id}`} className="vc-call-handle" />
+                    {method.calls.length === 0 ? <span className="vc-no-calls">无进一步方法调用</span> : callRows(method.calls).map((row) => {
+                      if (row.kind !== "call") return (
+                        <div key={`${row.kind}:${row.loop.id}`} className={`vc-loop-marker ${row.kind}`} style={{ paddingLeft: 16 + row.depth * 16 }} data-loop-id={row.loop.id} data-loop-boundary={row.kind}>
+                          <span className="vc-loop-keyword">{row.loop.kind}</span>
+                          <span className="vc-loop-label" title={row.loop.header}>{row.kind === "start" ? row.loop.header : "结束"}</span>
+                          <span className="vc-method-line">L{row.kind === "start" ? row.loop.line : row.loop.endLine}</span>
+                        </div>
+                      );
+                      const call = row.call;
+                      const internal = call.targetClassId === model.id;
+                      return (
+                      <div className={`vc-call ${call.branch ? "has-branch" : ""} ${row.depth ? "in-loop" : ""}`} key={call.id} style={{ paddingLeft: 16 + row.depth * 16 }} data-loop-depth={row.depth}>
+                        {!internal && <Handle type="source" position={Position.Right} id={`call:${call.id}`} className="vc-call-handle" />}
                         <span className="vc-call-order">{call.order + 1}</span>
                         <button className="vc-call-name" title={call.targetLabel || call.label} type="button" onClick={() => data.onJump(method.file, call.line)}>
                           {call.label}
                         </button>
+                        {internal && <button type="button" className="vc-internal-tag nodrag" title="内部调用，不绘制连线；点击查看该方法"
+                          onClick={(event) => { event.stopPropagation(); data.onJump(model.file, model.methods.find(item => item.id === call.targetMethodId)?.line ?? call.line); }}>内部方法</button>}
                         {call.branch && <span className="vc-branch-tag" title={call.branch}>{call.branch}</span>}
                         {call.external && <span className="vc-external-tag">{call.externalReason || "外部 / 未解析"}</span>}
                         <span className="vc-method-line">L{call.line}</span>
                       </div>
-                    ))}
+                    ); })}
                   </div>
                 )}
               </section>

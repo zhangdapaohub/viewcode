@@ -1,5 +1,15 @@
 export type CallKind = "CALL" | "CONSTRUCTOR" | "METHOD_REFERENCE" | "DISPATCH";
 
+export interface LoopContext {
+  id: string;
+  kind: "for" | "while" | "do";
+  header: string;
+  line: number;
+  endLine: number;
+}
+
+export type GraphFocus = { kind: "class" | "method"; id: string };
+
 export interface CallSite {
   id: string;
   label: string;
@@ -7,6 +17,8 @@ export interface CallSite {
   order: number;
   line: number;
   branch?: string | null;
+  loops?: LoopContext[];
+  noiseReason?: string | null;
   targetMethodId?: string | null;
   targetClassId?: string | null;
   targetLabel?: string | null;
@@ -23,6 +35,7 @@ export interface GraphMethod {
   publicMethod: boolean;
   testSource: boolean;
   endpoint?: string | null;
+  noiseReason?: string | null;
   calls: CallSite[];
 }
 

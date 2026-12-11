@@ -27,9 +27,20 @@ test('actual PSI graph supports collapse, shared callers, exact handles, leafs a
  await expect(page.locator('.vc-method')).toHaveCount(0);
  await expect(page.locator('.vc-class-title',{hasText:'OrderService'})).toHaveCount(1);
  await expect(page.locator('.vc-class-title',{hasText:'OrderBatchJob'})).toHaveCount(1);
+ await page.waitForTimeout(500);
+ const beforeExpand=await page.locator('.react-flow__viewport').evaluate(el=>getComputedStyle(el).transform);
+ const serviceBefore=await page.getByRole('button',{name:'展开 OrderService',exact:true}).boundingBox();
  await page.screenshot({path:'../build/verification/collapsed.png'});
  await page.getByRole('button',{name:'展开 OrderService',exact:true}).click();
+ await page.waitForTimeout(400);
+ expect(await page.locator('.react-flow__viewport').evaluate(el=>getComputedStyle(el).transform)).toBe(beforeExpand);
+ const serviceAfter=await page.getByRole('button',{name:'收起 OrderService',exact:true}).boundingBox();
+ expect(Math.abs(serviceAfter!.x-serviceBefore!.x)).toBeLessThan(1);
+ expect(Math.abs(serviceAfter!.y-serviceBefore!.y)).toBeLessThan(1);
  await page.getByRole('button',{name:/展开 createOrder\(/}).click();
+ await page.waitForTimeout(350);
+ expect(await page.locator('.react-flow__viewport').evaluate(el=>getComputedStyle(el).transform)).toBe(beforeExpand);
+ await page.locator('.react-flow__controls-fitview').click();
  await expect(page.locator('.vc-call-name',{hasText:'orderRepository.save()'})).toBeVisible();
  const service=graph.classes.find((c:any)=>c.name==='OrderService');
  const create=service.methods.find((m:any)=>m.name==='createOrder');
@@ -40,6 +51,7 @@ test('actual PSI graph supports collapse, shared callers, exact handles, leafs a
  await expect(page.locator(`[data-handleid="call:${save.id}"]`)).toHaveCount(1);
  await expect(page.locator(`[data-handleid="method:${save.targetMethodId}"]`)).toHaveCount(2);
  await expect.poll(()=>page.locator('.react-flow__edge-path').count()).toBeGreaterThan(3);
+ await expect(page.locator('.vc-internal-tag').first()).toHaveText('内部方法');
  await page.getByRole('button',{name:'切换主题'}).click();
  await expect(page.locator('.vc-app')).toHaveClass(/theme-light/);
  await page.getByRole('button',{name:'切换主题'}).click();
@@ -51,6 +63,93 @@ test('actual PSI graph supports collapse, shared callers, exact handles, leafs a
  await expect(page.locator('.vc-method')).toHaveCount(0);
  expect(errors).toEqual([]);
  expect(warnings.filter(w=>w.includes('Couldn\'t create edge'))).toEqual([]);
+});
+
+test('focus hides unrelated methods and callers without losing shared direct callers',async({page})=>{
+ await page.addInitScript((g)=>{
+  (window as any).sent=[];(window as any).viewcodeHostReady=true;
+  (window as any).viewcodeSendToHost=(m:any)=>{
+   (window as any).sent.push(m);
+   if(m.type==='ready')setTimeout(()=>(window as any).viewcodeReceive({type:'init',modules:[{name:'order-service',sourceRoots:1}]}),0);
+   if(m.type==='analyze')setTimeout(()=>(window as any).viewcodeReceive({type:'analysis',graph:g}),0);
+  };
+ },graph);
+ await page.goto('/');
+ await page.getByRole('button',{name:'开始分析',exact:true}).click();
+ await expect(page.getByRole('button',{name:'展开 OrderService',exact:true})).toBeVisible();
+ await page.waitForTimeout(500);
+ await page.getByRole('button',{name:'展开 OrderService',exact:true}).click();
+ await expect(page.getByRole('button',{name:/聚焦方法 findOrder\(/})).toBeVisible();
+ await page.getByRole('button',{name:/聚焦方法 findOrder\(/}).click();
+ await expect(page.getByRole('button',{name:'退出聚焦',exact:true})).toBeVisible();
+ await expect(page.locator('.vc-class-title',{hasText:'OrderBatchJob'})).toHaveCount(0);
+ await expect(page.locator('.vc-class-title',{hasText:'InventoryClient'})).toHaveCount(0);
+ await expect(page.locator('.vc-method-name',{hasText:'createOrder('})).toHaveCount(0);
+ await expect(page.locator('.vc-class-title',{hasText:'OrderController'})).toHaveCount(1);
+ await page.getByRole('button',{name:'退出聚焦',exact:true}).click();
+ await expect(page.locator('.vc-class-title',{hasText:'OrderBatchJob'})).toHaveCount(1);
+ await page.getByRole('button',{name:'聚焦类 OrderService',exact:true}).click();
+ await expect(page.locator('.vc-focus-status')).toContainText('OrderService');
+ await expect(page.locator('.vc-class-title',{hasText:'OrderBatchJob'})).toHaveCount(1);
+});
+
+test('real PSI loops render paired boundaries, nested indentation and no internal edges',async({page})=>{
+ const loops=JSON.parse(fs.readFileSync('../build/verification/loops-graph.json','utf8'));
+ await page.addInitScript((g)=>{
+  (window as any).viewcodeHostReady=true;
+  (window as any).viewcodeSendToHost=(m:any)=>{
+   if(m.type==='ready')setTimeout(()=>(window as any).viewcodeReceive({type:'init',modules:[{name:'loop-service',sourceRoots:1}]}),0);
+   if(m.type==='analyze')setTimeout(()=>(window as any).viewcodeReceive({type:'analysis',graph:g}),0);
+  };
+ },loops);
+ await page.goto('/');
+ await page.getByRole('button',{name:'开始分析',exact:true}).click();
+ await expect(page.getByRole('button',{name:'展开 LoopFlow',exact:true})).toBeVisible();
+ await page.waitForTimeout(500);
+ await page.getByRole('button',{name:'展开 LoopFlow',exact:true}).click();
+ await page.getByRole('button',{name:'展开 run()',exact:true}).click();
+ await expect(page.locator('.vc-loop-marker.start')).toHaveCount(4);
+ await expect(page.locator('.vc-loop-marker.end')).toHaveCount(4);
+ await expect(page.locator('.vc-call[data-loop-depth="2"]').first()).toBeVisible();
+ await expect(page.locator('.react-flow__edge')).toHaveCount(0);
+ const callList=page.locator('.vc-call-list');
+ const rows=await callList.locator(':scope > div').evaluateAll(items=>items.map(el=>({
+  boundary:el.getAttribute('data-loop-boundary'),depth:el.getAttribute('data-loop-depth'),left:parseInt(getComputedStyle(el).paddingLeft),text:el.textContent,
+ })));
+ const before=rows.find(r=>r.text?.includes('before()'))!;
+ const nested=rows.find(r=>r.depth==='2')!;
+ const after=rows.find(r=>r.text?.includes('after()'))!;
+ expect(nested.left).toBeGreaterThan(before.left);
+ expect(after.left).toBe(before.left);
+ await page.locator('.react-flow__controls-fitview').click();
+ await page.waitForTimeout(400);
+ await page.screenshot({path:'../build/verification/loop-groups.png'});
+});
+
+test('noise filtering can restore hidden calls without rescanning',async({page})=>{
+ const noise=structuredClone(graph);
+ const create=noise.classes.find((c:any)=>c.name==='OrderService').methods.find((m:any)=>m.name==='createOrder');
+ create.calls.push({id:'log-noise',label:'log.info()',kind:'CALL',order:create.calls.length,line:20,external:true,noiseReason:'日志调用'});
+ await page.addInitScript((g)=>{
+  (window as any).sent=[];(window as any).viewcodeHostReady=true;
+  (window as any).viewcodeSendToHost=(m:any)=>{
+   (window as any).sent.push(m);
+   if(m.type==='ready')setTimeout(()=>(window as any).viewcodeReceive({type:'init',modules:[{name:'order-service',sourceRoots:1}]}),0);
+   if(m.type==='analyze')setTimeout(()=>(window as any).viewcodeReceive({type:'analysis',graph:g}),0);
+  };
+ },noise);
+ await page.goto('/');
+ await page.getByRole('button',{name:'开始分析',exact:true}).click();
+ await expect(page.getByRole('button',{name:'展开 OrderService',exact:true})).toBeVisible();
+ await page.waitForTimeout(500);
+ await page.getByRole('button',{name:'展开 OrderService',exact:true}).click();
+ await page.getByRole('button',{name:/展开 createOrder\(/}).click();
+ await expect(page.locator('.vc-call-name',{hasText:'log.info()'})).toHaveCount(0);
+ await page.getByRole('button',{name:'已过滤简单调用',exact:true}).click();
+ await expect(page.locator('.vc-call-name',{hasText:'log.info()'})).toHaveCount(1);
+ await page.getByRole('button',{name:'显示全部调用',exact:true}).click();
+ await expect(page.locator('.vc-call-name',{hasText:'log.info()'})).toHaveCount(0);
+ expect((await page.evaluate(()=>(window as any).sent)).filter((m:any)=>m.type==='analyze')).toHaveLength(1);
 });
 
 test('manual scan reports progress, can cancel and starts with a single entry',async({page})=>{

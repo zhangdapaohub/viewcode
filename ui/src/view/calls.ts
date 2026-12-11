@@ -1,0 +1,36 @@
+import type { CallSite, LoopContext, ProjectGraph } from "../types";
+
+export type CallRow =
+  | { kind: "call"; call: CallSite; depth: number }
+  | { kind: "start" | "end"; loop: LoopContext; depth: number };
+
+/** Compare source identities, so adjacent and nested loops stay distinct after filtering. */
+export function callRows(calls: CallSite[]): CallRow[] {
+  const rows: CallRow[] = [];
+  let stack: LoopContext[] = [];
+  for (const call of calls) {
+    const next = call.loops ?? [];
+    let shared = 0;
+    while (shared < stack.length && shared < next.length && stack[shared].id === next[shared].id) shared++;
+    for (let i = stack.length - 1; i >= shared; i--) rows.push({ kind: "end", loop: stack[i], depth: i });
+    for (let i = shared; i < next.length; i++) rows.push({ kind: "start", loop: next[i], depth: i });
+    rows.push({ kind: "call", call, depth: next.length });
+    stack = next;
+  }
+  for (let i = stack.length - 1; i >= 0; i--) rows.push({ kind: "end", loop: stack[i], depth: i });
+  return rows;
+}
+
+/** Keep the raw graph intact, allowing the user to restore all calls without rescanning. */
+export function filterNoise(graph: ProjectGraph, hide: boolean): ProjectGraph {
+  if (!hide) return graph;
+  const classes = graph.classes.map(item => ({
+    ...item,
+    entryMethodIds: item.entryMethodIds.filter(id => !item.methods.find(m => m.id === id)?.noiseReason),
+    methods: item.methods.filter(method => !method.noiseReason).map(method => ({
+      ...method,
+      calls: method.calls.filter(call => !call.noiseReason).map((call, order) => ({ ...call, order })),
+    })),
+  }));
+  return { ...graph, classes };
+}

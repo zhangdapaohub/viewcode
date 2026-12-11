@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { buildVisibleGraph } from './graph';
+import { callRows, filterNoise } from './calls';
 import type { ProjectGraph, GraphClass, GraphMethod, CallSite } from '../types';
 const method = (id: string, calls: CallSite[] = []): GraphMethod => ({id, name:id, signature:id+'()',file:'Demo.java',line:1,publicMethod:true,testSource:false,calls});
 const call = (id: string, target: string, cls: string): CallSite => ({id,label:target+'()',kind:'CALL',order:0,line:12,external:false,targetMethodId:target,targetClassId:cls});
@@ -38,6 +39,43 @@ describe('hierarchical source projection',()=>{
   expect(result.nodes.filter(n=>n.id==='Service')).toHaveLength(1);
   expect(result.edges.some(e=>e.source==='Job'&&e.target==='Service')).toBe(true);
   expect(result.edges.some(e=>e.source===e.target)).toBe(false);
+ });
+ it('does not draw internal class-call edges',()=>{
+  const result=project(['Service'],['createOrder']);
+  expect(result.edges.some(edge=>edge.source==='Service'&&edge.target==='Service')).toBe(false);
+  const service=result.nodes.find(node=>node.id==='Service')!;
+  expect(service.data.methods.find(item=>item.id==='createOrder')!.calls[0].targetClassId).toBe('Service');
+ });
+ it('focuses one method, its downstream flow and direct callers only',()=>{
+  const unrelated=cls('Unrelated',[method('unrelated',[call('unrelated-call','save','Repository')])],true);
+  const focused=buildVisibleGraph({...graph,classes:[...graph.classes,unrelated]},'all',new Set(['Service','Repository']),new Set(['createOrder']),()=>{},()=>{},()=>{},
+    {focus:{kind:'method',id:'createOrder'}});
+  expect(focused.nodes.map(node=>node.id).sort()).toEqual(['Controller','Job','Repository','Service']);
+  expect(focused.edges.some(edge=>edge.source==='Controller'&&edge.target==='Service')).toBe(true);
+  expect(focused.edges.some(edge=>edge.source==='Job'&&edge.target==='Service')).toBe(true);
+  expect(focused.nodes.some(node=>node.id==='Unrelated')).toBe(false);
+ });
+ it('places explicit paired markers around nested loop call groups',()=>{
+  const outer={id:'outer',kind:'for' as const,header:'for (int i = 0; i < 3; i++)',line:4,endLine:12};
+  const inner={id:'inner',kind:'while' as const,header:'while (running)',line:6,endLine:8};
+  const rows=callRows([
+   {...call('before','x','Other'),order:0},
+   {...call('inside','x','Other'),order:1,loops:[outer,inner]},
+   {...call('after','x','Other'),order:2},
+  ]);
+  expect(rows.map(row=>row.kind==='call' ? `call:${row.call.id}` : `${row.kind}:${row.loop.id}`)).toEqual([
+   'call:before','start:outer','start:inner','call:inside','end:inner','end:outer','call:after',
+  ]);
+ });
+ it('filters known noise without changing the complete raw graph',()=>{
+  const raw=structuredClone(graph);
+  raw.classes[1].methods[0].calls[0].noiseReason='日志调用';
+  raw.classes[1].methods[1].noiseReason='字段 getter';
+  const visible=filterNoise(raw,true);
+  expect(visible.classes[1].methods.map(item=>item.id)).toEqual(['createOrder']);
+  expect(visible.classes[1].methods[0].calls).toHaveLength(1);
+  expect(filterNoise(raw,false)).toEqual(raw);
+  expect(raw.classes[1].methods).toHaveLength(2);
  });
  it('connects the exact call row to the exact repository method',()=>{
   const result=project(['Service','Repository'],['createOrder']);
