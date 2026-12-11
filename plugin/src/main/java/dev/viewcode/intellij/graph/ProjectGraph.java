@@ -7,6 +7,7 @@ import java.util.List;
 public final class ProjectGraph {
     public String projectName;
     public String projectPath;
+    public String moduleName;
     public int javaFiles;
     public int analyzedMethods;
     public List<String> entryClassIds = new ArrayList<>();
@@ -49,5 +50,6 @@ public final class ProjectGraph {
         public String targetClassId;
         public String targetLabel;
         public boolean external;
+        public String externalReason;
     }
 }

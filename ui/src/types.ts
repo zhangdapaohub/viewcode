@@ -11,6 +11,7 @@ export interface CallSite {
   targetClassId?: string | null;
   targetLabel?: string | null;
   external: boolean;
+  externalReason?: string | null;
 }
 
 export interface GraphMethod {
@@ -41,6 +42,7 @@ export interface GraphClass {
 export interface ProjectGraph {
   projectName: string;
   projectPath: string;
+  moduleName?: string | null;
   javaFiles: number;
   analyzedMethods: number;
   entryClassIds: string[];
@@ -48,8 +50,14 @@ export interface ProjectGraph {
   diagnostics: string[];
 }
 
+export interface ServiceModule {
+  name: string;
+  sourceRoots: number;
+}
+
 export interface HostMessage {
-  type: "init" | "analysis" | "error" | "progress" | "cancelled";
+  type: "init" | "modules" | "analysis" | "error" | "progress" | "cancelled";
+  modules?: ServiceModule[];
   projectName?: string;
   projectPath?: string;
   graph?: ProjectGraph;

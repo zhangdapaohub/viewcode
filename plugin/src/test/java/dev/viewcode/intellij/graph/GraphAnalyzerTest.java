@@ -16,6 +16,45 @@ import static org.junit.jupiter.api.Assertions.*;
 /** PSI integration coverage for the source graph projection used by the UI. */
 public final class GraphAnalyzerTest extends LightJavaCodeInsightFixtureTestCase5 {
     @Test
+    public void generatedMethodsWithoutOffsetsUseSourceNavigationOrDeclaringClass() {
+        var file = (com.intellij.psi.PsiJavaFile) getFixture().addFileToProject("demo/Generated.java", """
+                package demo;
+
+                public class Generated {
+                  private String value;
+                }
+                """);
+        com.intellij.openapi.application.ReadAction.run(() -> {
+            var owner = file.getClasses()[0];
+            var generated = new com.intellij.psi.impl.light.LightMethodBuilder(owner.getManager(), "getValue")
+                    .setContainingClass(owner);
+            assertEquals(-1, generated.getTextOffset(), "Real light PSI reproduces the reported offset");
+            var analyzer = new GraphAnalyzer(getFixture().getProject());
+            generated.setNavigationElement(owner.getFields()[0]);
+            assertEquals(4, analyzer.lineOf(generated));
+            var withoutNavigation = new com.intellij.psi.impl.light.LightMethodBuilder(owner.getManager(), "generated")
+                    .setContainingClass(owner);
+            assertEquals(3, analyzer.lineOf(withoutNavigation));
+        });
+    }
+
+    @Test
+    public void scansEnumsAndRecordsWithGeneratedMembers() {
+        getFixture().addFileToProject("demo/State.java", """
+                package demo;
+                public enum State { NEW, DONE;
+                  public static State load(String name) { return valueOf(name); }
+                }
+                """);
+        getFixture().addFileToProject("demo/Order.java", "package demo; public record Order(String id) {}");
+        var graph = new GraphAnalyzer(getFixture().getProject()).analyze(new EmptyProgressIndicator());
+        assertEquals(2, graph.classes.size());
+        assertTrue(graph.classes.stream().flatMap(c -> c.methods.stream()).allMatch(m -> m.line >= 1));
+        var load = graph.classes.stream().flatMap(c -> c.methods.stream()).filter(m -> m.name.equals("load")).findFirst().orElseThrow();
+        assertTrue(load.calls.stream().anyMatch(c -> c.label.equals("valueOf()")));
+    }
+
+    @Test
     public void analyzesDemoRoutesAndExportsActualPsiGraph() throws Exception {
         Path sourceRoot = Path.of("examples/demo/src/main/java");
         try (var files = Files.walk(sourceRoot)) {
