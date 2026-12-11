@@ -75,9 +75,9 @@ button { color: inherit; }
 @keyframes vc-rotate { to { transform: rotate(360deg); } }
 
 .vc-workspace { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.vc-graph-toolbar { min-height: 48px; display: flex; align-items: center; gap: 20px; padding: 0 20px; border-bottom: 1px solid var(--vc-border); background: color-mix(in srgb, var(--vc-surface) 72%, var(--vc-bg)); }
+.vc-graph-toolbar { min-height: 48px; display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; padding: 8px 20px; border-bottom: 1px solid var(--vc-border); background: color-mix(in srgb, var(--vc-surface) 72%, var(--vc-bg)); }
 .vc-flow-picker { display: flex; align-items: center; gap: 9px; }
-.vc-picker-label { color: var(--vc-text-muted); font-size: 10px; }
+.vc-picker-label { color: var(--vc-text-muted); font-size: 10px; white-space: nowrap; }
 .vc-flow-picker select { max-width: 270px; padding: 5px 24px 5px 8px; border: 1px solid var(--vc-border); border-radius: 6px; background: var(--vc-surface-2); color: var(--vc-text-soft); font-size: 10px; outline: none; }
 .vc-flow-picker select:focus { border-color: var(--vc-blue); }
 .vc-flow-picker select:disabled { opacity: .6; }

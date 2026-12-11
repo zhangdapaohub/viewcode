@@ -92,7 +92,7 @@ function ClassNodeView({ data }: NodeProps & { data: ClassNodeData }) {
                           {call.label}
                         </button>
                         {call.branch && <span className="vc-branch-tag" title={call.branch}>{call.branch}</span>}
-                        {call.external && <span className="vc-external-tag">外部 / 未解析</span>}
+                        {call.external && <span className="vc-external-tag">{call.externalReason || "外部 / 未解析"}</span>}
                         <span className="vc-method-line">L{call.line}</span>
                       </div>
                     ))}

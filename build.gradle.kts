@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "dev.viewcode"
-version = "0.1.1"
+version = "0.1.2"
 
 repositories {
     mavenCentral()
@@ -78,7 +78,7 @@ intellijPlatform {
         ideaVersion {
             sinceBuild = "261"
         }
-        changeNotes = "First usable version: local Java call graph, collapsible class and method levels, and source navigation."
+        changeNotes = "Select a service module before analysis, keep calls within module boundaries, and handle generated methods without source offsets."
     }
 }
 

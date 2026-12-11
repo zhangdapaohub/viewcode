@@ -1,6 +1,7 @@
 package dev.viewcode.intellij.graph;
 
 import com.intellij.openapi.application.ReadAction;
+import com.intellij.openapi.module.ModuleManager;
 import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.project.Project;
@@ -50,11 +51,28 @@ public final class GraphAnalyzer {
     }
 
     public ProjectGraph analyze(@NotNull ProgressIndicator indicator) {
+        String onlyModule = readChunk(() -> {
+            var modules = ModuleManager.getInstance(project).getModules();
+            if (modules.length != 1) throw new IllegalStateException("请先选择需要分析的服务模块。");
+            return modules[0].getName();
+        }, indicator);
+        return analyze(indicator, onlyModule);
+    }
+
+    /** A named module is a hard source boundary, including implementation searches. */
+    public ProjectGraph analyze(@NotNull ProgressIndicator indicator, @NotNull String moduleName) {
+        if (moduleName.isBlank()) throw new IllegalArgumentException("请先选择需要分析的服务模块。");
         ProjectGraph graph = new ProjectGraph();
         graph.projectName = project.getName();
         graph.projectPath = project.getBasePath();
+        graph.moduleName = moduleName;
+        GlobalSearchScope scope = readChunk(() -> {
+            var module = ModuleManager.getInstance(project).findModuleByName(moduleName);
+            if (module == null || module.isDisposed()) throw new IllegalStateException("所选模块不存在或已卸载，请刷新模块列表后重新选择。");
+            return GlobalSearchScope.moduleScope(module);
+        }, indicator);
         List<VirtualFile> files = readChunk(() -> FilenameIndex.getAllFilesByExt(project, "java",
-                GlobalSearchScope.projectScope(project)).stream().sorted(Comparator.comparing(VirtualFile::getPath)).toList(), indicator);
+                scope).stream().sorted(Comparator.comparing(VirtualFile::getPath)).toList(), indicator);
         graph.javaFiles = files.size();
         Map<String, MethodSource> sources = new LinkedHashMap<>();
         Map<String, ProjectGraph.GraphMethod> methods = new HashMap<>();
@@ -101,7 +119,7 @@ public final class GraphAnalyzer {
             int remaining = Math.min(MAX_CALLS_PER_METHOD, MAX_CALLS - totalCalls);
             List<RawCall> calls = readChunk(() -> {
                 checkRevision(revision);
-                return analyzeMethod(entry.getKey(), entry.getValue(), remaining);
+                return analyzeMethod(entry.getKey(), entry.getValue(), remaining, scope);
             }, indicator);
             var method = methods.get(entry.getKey());
             for (RawCall raw : calls) {
@@ -181,7 +199,7 @@ public final class GraphAnalyzer {
         return new Catalog(result, sources);
     }
 
-    private List<RawCall> analyzeMethod(String id, MethodSource source, int limit) {
+    private List<RawCall> analyzeMethod(String id, MethodSource source, int limit, GlobalSearchScope scope) {
         PsiMethod method = source.pointer.getElement();
         if (method == null || !method.isValid() || method.getContainingFile().getModificationStamp() != source.fileStamp) {
             throw new IllegalStateException("源码已变化，请重新扫描。");
@@ -189,7 +207,7 @@ public final class GraphAnalyzer {
         List<RawCall> result = new ArrayList<>();
         PsiCodeBlock body = method.getBody();
         if (body == null) {
-            OverridingMethodsSearch.search(method, GlobalSearchScope.projectScope(project), true).forEach(implementation -> {
+            OverridingMethodsSearch.search(method, scope, true).forEach(implementation -> {
                 ProgressManager.checkCanceled();
                 if (implementation.getBody() == null) return true;
                 String targetKey = methodKey(implementation);
@@ -234,6 +252,12 @@ public final class GraphAnalyzer {
             call.line = lineOf(invocation);
             call.branch = branchOf(invocation, method);
             call.targetLabel = target == null ? call.label : classKey(target.getContainingClass()) + "." + target.getName() + "()";
+            PsiFile targetFile = target == null ? null : target.getContainingFile();
+            VirtualFile targetVirtualFile = targetFile == null ? null : targetFile.getVirtualFile();
+            if (targetVirtualFile != null && !scope.contains(targetVirtualFile)
+                    && ProjectFileIndex.getInstance(project).isInSourceContent(targetVirtualFile)) {
+                call.externalReason = "模块外";
+            }
             result.add(new RawCall(call, target == null ? null : methodKey(target), target == null ? null : classKey(target.getContainingClass())));
         }
         return result;
@@ -379,11 +403,23 @@ public final class GraphAnalyzer {
         return context.isEmpty() ? null : String.join(" ← ", context);
     }
 
-    private int lineOf(PsiElement element) {
-        PsiFile file = element.getContainingFile();
+    int lineOf(PsiElement element) {
+        // Generated/light methods (for example enum or Lombok members) may
+        // have no source offset. Prefer their navigation target, then the
+        // declaring class; never send a negative offset to Document.
+        PsiElement location = element;
+        if (location.getTextOffset() < 0) {
+            PsiElement navigation = element.getNavigationElement();
+            if (navigation != null && navigation.isValid() && navigation.getTextOffset() >= 0) {
+                location = navigation;
+            } else if (element instanceof PsiMember member && member.getContainingClass() != null) {
+                location = member.getContainingClass();
+            }
+        }
+        PsiFile file = location.getContainingFile();
         if (file == null) return 1;
         var document = PsiDocumentManager.getInstance(project).getDocument(file);
-        return document == null ? 1 : document.getLineNumber(Math.min(element.getTextOffset(), document.getTextLength())) + 1;
+        return document == null ? 1 : document.getLineNumber(Math.max(0, Math.min(location.getTextOffset(), document.getTextLength()))) + 1;
     }
 
     private String classId(PsiClass psiClass, VirtualFile file) {

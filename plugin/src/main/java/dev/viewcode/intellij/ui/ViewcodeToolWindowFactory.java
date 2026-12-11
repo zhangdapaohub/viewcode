@@ -6,6 +6,8 @@ import com.google.gson.JsonParser;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.diagnostic.Logger;
+import com.intellij.openapi.module.ModuleManager;
+import com.intellij.openapi.roots.ModuleRootManager;
 import com.intellij.openapi.fileEditor.OpenFileDescriptor;
 import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.progress.ProcessCanceledException;
@@ -90,9 +92,16 @@ public final class ViewcodeToolWindowFactory implements ToolWindowFactory {
                             init.put("type", "init");
                             init.put("projectName", project.getName());
                             init.put("projectPath", project.getBasePath());
+                            init.put("modules", modules(project));
                             post(browser, init);
                         }
-                        case "analyze" -> analyze(project, browser, disposed, analyzing, cancelRequested, currentTask);
+                        case "refreshModules" -> post(browser, Map.of("type", "modules", "modules", modules(project)));
+                        case "analyze" -> {
+                            String moduleName = message.has("moduleName") && !message.get("moduleName").isJsonNull()
+                                    ? message.get("moduleName").getAsString() : "";
+                            if (moduleName.isBlank()) post(browser, Map.of("type", "error", "message", "请先选择需要分析的服务模块。"));
+                            else analyze(project, browser, disposed, analyzing, cancelRequested, currentTask, moduleName);
+                        }
                         case "cancel" -> {
                             cancelRequested.set(true);
                             ProgressIndicator running = currentTask.get();
@@ -129,8 +138,18 @@ public final class ViewcodeToolWindowFactory implements ToolWindowFactory {
         }
     }
 
+    private java.util.List<Map<String, Object>> modules(Project project) {
+        // Read only the imported module model here: no PSI scan or index wait.
+        return ReadAction.compute(() -> java.util.Arrays.stream(ModuleManager.getInstance(project).getModules())
+                .filter(module -> !module.isDisposed())
+                .sorted(java.util.Comparator.comparing(com.intellij.openapi.module.Module::getName))
+                .map(module -> Map.<String, Object>of("name", module.getName(),
+                        "sourceRoots", ModuleRootManager.getInstance(module).getSourceRoots().length))
+                .toList());
+    }
+
     private void analyze(Project project, JBCefBrowser browser, AtomicBoolean disposed, AtomicBoolean analyzing,
-                         AtomicBoolean cancelRequested, AtomicReference<ProgressIndicator> currentTask) {
+                         AtomicBoolean cancelRequested, AtomicReference<ProgressIndicator> currentTask, String moduleName) {
         if (!analyzing.compareAndSet(false, true)) return;
         cancelRequested.set(false);
         new Task.Backgroundable(project, "Analyzing Java source call graph", true) {
@@ -149,7 +168,7 @@ public final class ViewcodeToolWindowFactory implements ToolWindowFactory {
                             lastUpdate[0] = now;
                             post(browser, Map.of("type", "progress", "message", message));
                         }
-                    }).analyze(indicator);
+                    }).analyze(indicator, moduleName);
                     indicator.checkCanceled();
                     if (!disposed.get() && !project.isDisposed()) post(browser, Map.of("type", "analysis", "graph", graph));
                 } catch (ProcessCanceledException cancelled) {
