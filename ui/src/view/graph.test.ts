@@ -90,6 +90,24 @@ describe('hierarchical source projection',()=>{
   expect(filterNoise(raw,false)).toEqual(raw);
   expect(raw.classes[1].methods).toHaveLength(2);
  });
+ it('removes data/entity classes and empty fallback entry roots',()=>{
+  const data=cls('History',[method('set-enterprise-id')],true); data.kind='Data';
+  data.methods[0].noiseReason='字段 setter';
+  const entity=cls('OrderEntity',[method('get-id')],true); entity.kind='Entity';
+  entity.methods[0].noiseReason='字段 getter';
+  const caller=cls('HistoryService',[method('build',[call('new-history','set-enterprise-id','History'),call('entity-read','get-id','OrderEntity')])],true);
+  const raw:ProjectGraph={...graph,entryClassIds:['Controller','History','OrderEntity','HistoryService'],classes:[...graph.classes,data,entity,caller]};
+  const visible=filterNoise(raw,true);
+  expect(visible.classes.map(item=>item.id)).not.toContain('History');
+  expect(visible.classes.map(item=>item.id)).not.toContain('OrderEntity');
+  expect(visible.entryClassIds).not.toContain('History');
+  expect(visible.entryClassIds).not.toContain('OrderEntity');
+  expect(visible.classes.find(item=>item.id==='HistoryService')!.methods[0].calls).toHaveLength(0);
+  const focused=buildVisibleGraph(visible,'all',new Set(),new Set(),()=>{},()=>{},()=>{},
+    {focus:{kind:'method',id:'createOrder'}});
+  expect(focused.nodes.map(node=>node.id)).not.toContain('History');
+  expect(focused.nodes.map(node=>node.id)).not.toContain('OrderEntity');
+ });
  it('connects the exact call row to the exact repository method',()=>{
   const result=project(['Service','Repository'],['createOrder']);
   const edge=result.edges.find(e=>e.target==='Repository')!;

@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "dev.viewcode"
-version = "0.1.4"
+version = "0.1.5"
 
 repositories {
     mavenCentral()
@@ -78,7 +78,7 @@ intellijPlatform {
         ideaVersion {
             sinceBuild = "261"
         }
-        changeNotes = "Indent and group conditional call blocks, keep dragged nodes fixed across expand/collapse, highlight selected call edges, add a clear focus control, and make simple-call filtering the default."
+        changeNotes = "Filter object creation, field getters/setters and logging calls even when dependencies or generated members are unresolved; preserve business methods with source logic and calls inside arguments."
     }
 }
 

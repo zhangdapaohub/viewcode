@@ -23,6 +23,7 @@ public final class GraphAnalyzerTest extends LightJavaCodeInsightFixtureTestCase
                 public class Bean {
                   private String name;
                   public String getName() { return name; }
+                  public void setName(String name) { this.name = name; }
                   public String getOrder() { validate(); return name; }
                   private void validate() {}
                 }
@@ -34,8 +35,15 @@ public final class GraphAnalyzerTest extends LightJavaCodeInsightFixtureTestCase
                   org.slf4j.Logger log;
                   public void run() {
                     log.info(bean.getName());
+                    logger.info("unresolved logger");
                     String.format("%s", bean.getName());
                     bean.getOrder();
+                    bean.setName("updated");
+                    MissingBean missing;
+                    MissingHistory history;
+                    missing.getEnterpriseId();
+                    history.setEnterpriseId("123");
+                    new WorkerXAbilityOrderHistory();
                     internal();
                   }
                   private void internal() {}
@@ -45,10 +53,146 @@ public final class GraphAnalyzerTest extends LightJavaCodeInsightFixtureTestCase
         var run = graph.classes.stream().flatMap(c -> c.methods.stream()).filter(m -> m.name.equals("run")).findFirst().orElseThrow();
         assertEquals("字段 getter", run.calls.stream().filter(c -> c.label.equals("bean.getName()")).findFirst().orElseThrow().noiseReason);
         assertEquals("日志调用", run.calls.stream().filter(c -> c.label.equals("log.info()")).findFirst().orElseThrow().noiseReason);
+        assertEquals("日志调用", run.calls.stream().filter(c -> c.label.equals("logger.info()")).findFirst().orElseThrow().noiseReason);
         assertEquals("基础库调用", run.calls.stream().filter(c -> c.label.equals("String.format()")).findFirst().orElseThrow().noiseReason);
+        assertEquals("字段 setter", run.calls.stream().filter(c -> c.label.equals("bean.setName()")).findFirst().orElseThrow().noiseReason);
+        assertEquals("字段 getter", run.calls.stream().filter(c -> c.label.equals("missing.getEnterpriseId()")).findFirst().orElseThrow().noiseReason);
+        assertEquals("字段 setter", run.calls.stream().filter(c -> c.label.equals("history.setEnterpriseId()")).findFirst().orElseThrow().noiseReason);
+        assertEquals("对象创建", run.calls.stream().filter(c -> c.label.equals("new WorkerXAbilityOrderHistory()"))
+                .findFirst().orElseThrow().noiseReason);
         assertNull(run.calls.stream().filter(c -> c.label.equals("bean.getOrder()")).findFirst().orElseThrow().noiseReason);
         assertNull(run.calls.stream().filter(c -> c.label.equals("internal()")).findFirst().orElseThrow().noiseReason);
         assertNotNull(run.calls.stream().filter(c -> c.label.equals("internal()")).findFirst().orElseThrow().targetMethodId);
+    }
+
+    @Test
+    public void filtersUnresolvedBoilerplateAndKeepsItsBusinessArguments() {
+        getFixture().addFileToProject("demo/HistoryFlow.java", """
+                package demo;
+                public class HistoryFlow {
+                  MissingOrder order;
+                  public void run() {
+                    MissingHistory history = new MissingHistory(compute());
+                    history.setEnterpriseId(order.getEnterpriseId());
+                    history.setActive(order.isActive());
+                    logger.info("history", compute());
+                    LOG.debug("history");
+                    order.save();
+                    order.getOrder("id");
+                    order.setOrder("id", "value");
+                    order.getaway();
+                  }
+                  private String compute() { return "id"; }
+                }
+                """);
+        var graph = new GraphAnalyzer(getFixture().getProject()).analyze(new EmptyProgressIndicator());
+        var run = graph.classes.stream().flatMap(c -> c.methods.stream()).filter(m -> m.name.equals("run")).findFirst().orElseThrow();
+        Map<String, ProjectGraph.CallSite> calls = run.calls.stream().collect(Collectors.toMap(c -> c.label, Function.identity(), (a, b) -> a));
+        assertEquals("对象创建", calls.get("new MissingHistory()").noiseReason);
+        assertEquals("字段 getter", calls.get("order.getEnterpriseId()").noiseReason);
+        assertEquals("字段 getter", calls.get("order.isActive()").noiseReason);
+        assertEquals("字段 setter", calls.get("history.setEnterpriseId()").noiseReason);
+        assertEquals("字段 setter", calls.get("history.setActive()").noiseReason);
+        assertEquals("日志调用", calls.get("logger.info()").noiseReason);
+        assertEquals("日志调用", calls.get("LOG.debug()").noiseReason);
+        for (String label : java.util.List.of("compute()", "order.save()", "order.getOrder()", "order.setOrder()", "order.getaway()")) {
+            assertNull(calls.get(label).noiseReason, label);
+        }
+        assertNotNull(calls.get("compute()").targetMethodId);
+    }
+
+    @Test
+    public void filtersFieldSettersButKeepsBusinessSettersAndCustomInfoMethods() {
+        getFixture().addFileToProject("demo/BeanFlow.java", """
+                package demo;
+                public class BeanFlow {
+                  String name;
+                  BeanFlow log;
+                  public void run() {
+                    new BeanFlow();
+                    setName("a");
+                    setOrder("b");
+                    setNormalized("c");
+                    log.info("business");
+                  }
+                  public void setName(String value) { this.name = value; }
+                  public void setOrder(String value) { validate(); this.name = value; }
+                  public void setNormalized(String value) { this.name = normalize(value); }
+                  public void info(String value) { validate(); }
+                  private String normalize(String value) { return value; }
+                  private void validate() {}
+                }
+                """);
+        var graph = new GraphAnalyzer(getFixture().getProject()).analyze(new EmptyProgressIndicator());
+        var methods = graph.classes.stream().flatMap(c -> c.methods.stream()).collect(Collectors.toMap(m -> m.name, Function.identity()));
+        var calls = methods.get("run").calls.stream().collect(Collectors.toMap(c -> c.label, Function.identity()));
+        assertEquals("对象创建", calls.get("new BeanFlow()").noiseReason);
+        assertEquals("字段 setter", calls.get("setName()").noiseReason);
+        assertEquals("字段 setter", methods.get("setName").noiseReason);
+        for (String label : java.util.List.of("setOrder()", "setNormalized()", "log.info()")) assertNull(calls.get(label).noiseReason, label);
+        assertNull(methods.get("setOrder").noiseReason);
+        assertNull(methods.get("setNormalized").noiseReason);
+    }
+
+    @Test
+    public void classifiesLombokChainAccessorsAndPureDataClasses() {
+        getFixture().addFileToProject("lombok/Data.java", "package lombok; public @interface Data {}");
+        getFixture().addFileToProject("lombok/experimental/Accessors.java", "package lombok.experimental; public @interface Accessors { boolean chain() default false; }");
+        getFixture().addFileToProject("demo/WorkerXAbilityOrderHistory.java", """
+                package demo;
+                @lombok.Data
+                @lombok.experimental.Accessors(chain = true)
+                public abstract class WorkerXAbilityOrderHistory {
+                  private String enterpriseId;
+                  public abstract WorkerXAbilityOrderHistory setEnterpriseId(String enterpriseId);
+                  public abstract String getEnterpriseId();
+                }
+                """);
+        getFixture().addFileToProject("demo/HistoryService.java", """
+                package demo;
+                public class HistoryService {
+                  WorkerXAbilityOrderHistory history;
+                  public void build() {
+                    history.setEnterpriseId("id");
+                    history.getEnterpriseId();
+                  }
+                }
+                """);
+        var graph = new GraphAnalyzer(getFixture().getProject()).analyze(new EmptyProgressIndicator());
+        var entity = graph.classes.stream().filter(c -> c.name.equals("WorkerXAbilityOrderHistory")).findFirst().orElseThrow();
+        assertEquals("Data", entity.kind);
+        assertTrue(entity.methods.stream().filter(m -> m.name.equals("setEnterpriseId") || m.name.equals("getEnterpriseId"))
+                .allMatch(m -> m.noiseReason != null));
+        var build = graph.classes.stream().filter(c -> c.name.equals("HistoryService")).flatMap(c -> c.methods.stream())
+                .filter(m -> m.name.equals("build")).findFirst().orElseThrow();
+        assertEquals(2, build.calls.size());
+        assertTrue(build.calls.stream().allMatch(c -> c.noiseReason != null));
+        assertTrue(build.calls.stream().allMatch(c -> c.targetMethodId != null));
+    }
+
+    @Test
+    public void recognizesSimpleChainSetterReturningThisAsFieldAssignment() {
+        getFixture().addFileToProject("demo/ChainBean.java", """
+                package demo;
+                public class ChainBean {
+                  private String name;
+                  public ChainBean setName(String name) { this.name = name; return this; }
+                }
+                """);
+        getFixture().addFileToProject("demo/ChainFlow.java", """
+                package demo;
+                public class ChainFlow {
+                  ChainBean bean;
+                  public void run() { bean.setName("a"); }
+                }
+                """);
+        var graph = new GraphAnalyzer(getFixture().getProject()).analyze(new EmptyProgressIndicator());
+        var run = graph.classes.stream().filter(c -> c.name.equals("ChainFlow")).flatMap(c -> c.methods.stream())
+                .filter(m -> m.name.equals("run")).findFirst().orElseThrow();
+        assertEquals("字段 setter", run.calls.get(0).noiseReason);
+        var setter = graph.classes.stream().filter(c -> c.name.equals("ChainBean")).flatMap(c -> c.methods.stream())
+                .filter(m -> m.name.equals("setName")).findFirst().orElseThrow();
+        assertEquals("字段 setter", setter.noiseReason);
     }
 
     @Test

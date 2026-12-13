@@ -33,13 +33,25 @@ export function callRows(calls: CallSite[]): CallRow[] {
 /** Keep the raw graph intact, allowing the user to restore all calls without rescanning. */
 export function filterNoise(graph: ProjectGraph, hide: boolean): ProjectGraph {
   if (!hide) return graph;
-  const classes = graph.classes.map(item => ({
+  const excludedClassIds = new Set(graph.classes.filter(item => item.kind === "Data" || item.kind === "Entity").map(item => item.id));
+  const excludedMethodIds = new Set(graph.classes.filter(item => excludedClassIds.has(item.id)).flatMap(item => item.methods.map(method => method.id)));
+  const classes = graph.classes.filter(item => !excludedClassIds.has(item.id)).map(item => ({
     ...item,
     entryMethodIds: item.entryMethodIds.filter(id => !item.methods.find(m => m.id === id)?.noiseReason),
     methods: item.methods.filter(method => !method.noiseReason).map(method => ({
       ...method,
-      calls: method.calls.filter(call => !call.noiseReason).map((call, order) => ({ ...call, order })),
+      calls: method.calls.filter(call => !call.noiseReason
+        && !excludedClassIds.has(call.targetClassId ?? "")
+        && !excludedMethodIds.has(call.targetMethodId ?? "")).map((call, order) => ({ ...call, order })),
     })),
   }));
-  return { ...graph, classes };
+  const classById = new Map(classes.map(item => [item.id, item]));
+  return {
+    ...graph,
+    classes,
+    entryClassIds: graph.entryClassIds.filter(id => {
+      const item = classById.get(id);
+      return Boolean(item && (item.entryMethodIds.length > 0 || item.methods.some(method => method.publicMethod && !method.noiseReason)));
+    }),
+  };
 }

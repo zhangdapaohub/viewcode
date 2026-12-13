@@ -255,7 +255,7 @@ public final class GraphAnalyzer {
             call.branch = branchOf(invocation, method);
             call.branches = branchesOf(invocation, method, id);
             call.loops = loopsOf(invocation, method, id);
-            call.noiseReason = target == null ? null : noiseReason(target);
+            call.noiseReason = noiseReason(invocation, target);
             call.targetLabel = target == null ? call.label : classKey(target.getContainingClass()) + "." + target.getName() + "()";
             PsiFile targetFile = target == null ? null : target.getContainingFile();
             VirtualFile targetVirtualFile = targetFile == null ? null : targetFile.getVirtualFile();
@@ -454,7 +454,54 @@ public final class GraphAnalyzer {
         return result;
     }
 
-    /** Classify infrastructure and actual property reads, never just names like getOrder(). */
+    /** Classify common implementation details that obscure the service call flow. */
+    private String noiseReason(PsiElement invocation, PsiMethod target) {
+        if (invocation instanceof PsiNewExpression) return "对象创建";
+        if (target != null) {
+            String resolvedReason = noiseReason(target);
+            if (resolvedReason != null) return resolvedReason;
+        }
+        if (!(invocation instanceof PsiMethodCallExpression call)) return null;
+
+        PsiReferenceExpression methodExpression = call.getMethodExpression();
+        String methodName = methodExpression.getReferenceName();
+        if (target == null && isLoggingCall(call, methodName)) return "日志调用";
+        if (target == null && isBeanAccessorCall(methodName, call.getArgumentList().getExpressionCount())) {
+            return methodName.startsWith("set") ? "字段 setter" : "字段 getter";
+        }
+        return null;
+    }
+
+    private boolean isLoggingCall(PsiMethodCallExpression call, String methodName) {
+        if (methodName == null || !isLogMethodName(methodName)) return false;
+        PsiExpression qualifier = call.getMethodExpression().getQualifierExpression();
+        if (qualifier == null) return false;
+        PsiType qualifierType = qualifier.getType();
+        String typeName = qualifierType == null ? "" : qualifierType.getCanonicalText();
+        if (typeName.equals("org.slf4j.Logger") || typeName.equals("org.apache.logging.log4j.Logger")
+                || typeName.equals("org.apache.log4j.Logger") || typeName.equals("java.util.logging.Logger")
+                || typeName.equals("org.apache.commons.logging.Log")) return true;
+        String receiverName = qualifier instanceof PsiReferenceExpression reference ? reference.getReferenceName() : null;
+        return receiverName != null && receiverName.matches("(?i)(log|logger|logging)");
+    }
+
+    private boolean isLogMethodName(String name) {
+        return Set.of("trace", "debug", "info", "warn", "error", "fatal", "log", "atTrace", "atDebug",
+                "atInfo", "atWarn", "atError", "atFatal", "isTraceEnabled", "isDebugEnabled",
+                "isInfoEnabled", "isWarnEnabled", "isErrorEnabled").contains(name);
+    }
+
+    private boolean isBeanAccessorCall(String name, int argumentCount) {
+        if (name == null || name.length() < 3) return false;
+        if ((name.startsWith("get") || name.startsWith("is")) && argumentCount == 0) {
+            int propertyStart = name.startsWith("get") ? 3 : 2;
+            return name.length() > propertyStart && Character.isUpperCase(name.charAt(propertyStart));
+        }
+        return name.startsWith("set") && name.length() > 3 && Character.isUpperCase(name.charAt(3))
+                && argumentCount == 1;
+    }
+
+    /** Classify infrastructure and trivial property reads/writes, while keeping business methods. */
     private String noiseReason(PsiMethod method) {
         PsiClass owner = method.getContainingClass();
         String name = owner == null ? "" : Objects.toString(owner.getQualifiedName(), "");
@@ -466,13 +513,14 @@ public final class GraphAnalyzer {
         if (name.startsWith("org.apache.commons.lang.") || name.startsWith("org.apache.commons.lang3.")
                 || name.startsWith("org.apache.commons.collections.") || name.startsWith("org.apache.commons.collections4.")
                 || name.startsWith("com.google.common.")) return "基础库调用";
-        if (method.getParameterList().getParametersCount() == 0 && !method.isConstructor()) {
+        if (method.isConstructor()) return "对象创建";
+        if (method.getParameterList().getParametersCount() == 0) {
             PsiCodeBlock body = method.getBody();
             if (body != null && body.getStatements().length == 1
                     && body.getStatements()[0] instanceof PsiReturnStatement statement
                     && statement.getReturnValue() instanceof PsiReferenceExpression reference
                     && reference.resolve() instanceof PsiField
-                    && PropertyUtilBase.hasGetterName(method)) return "字段 getter";
+                    && isBeanAccessorCall(method.getName(), 0)) return "字段 getter";
             if (method.getTextOffset() < 0 && (method.getNavigationElement() instanceof PsiField
                     || method.getNavigationElement() instanceof PsiRecordComponent)) return "字段 getter";
             if (owner != null && owner.isRecord() && method.getBody() == null
@@ -480,7 +528,43 @@ public final class GraphAnalyzer {
             if (owner != null && method.getTextOffset() < 0 && PropertyUtilBase.hasGetterName(method)
                     && PropertyUtilBase.findPropertyFieldByMember(method) != null) return "字段 getter";
         }
+        if (method.getParameterList().getParametersCount() == 1 && isBeanAccessorCall(method.getName(), 1)) {
+            PsiCodeBlock body = method.getBody();
+            if (body != null && hasOnlyFieldAssignment(body, method)) return "字段 setter";
+            if (method.getTextOffset() < 0 && PropertyUtilBase.findPropertyFieldByMember(method) != null) return "字段 setter";
+            if (body == null && isGeneratedLombokAccessor(method, false)) return "字段 setter";
+        }
+        if (method.getParameterList().getParametersCount() == 0 && isBeanAccessorCall(method.getName(), 0)
+                && method.getBody() == null && isGeneratedLombokAccessor(method, true)) return "字段 getter";
         return null;
+    }
+
+    private boolean hasOnlyFieldAssignment(PsiCodeBlock body, PsiMethod method) {
+        PsiStatement[] statements = body.getStatements();
+        if ((statements.length != 1 && statements.length != 2)
+                || !(statements[0] instanceof PsiExpressionStatement expressionStatement)
+                || !(expressionStatement.getExpression() instanceof PsiAssignmentExpression assignment)
+                || !JavaTokenType.EQ.equals(assignment.getOperationTokenType())) return false;
+        if (statements.length == 2 && (!(statements[1] instanceof PsiReturnStatement returned)
+                || !(returned.getReturnValue() instanceof PsiThisExpression))) return false;
+        return assignment.getLExpression() instanceof PsiReferenceExpression reference
+                && reference.resolve() instanceof PsiField
+                && assignment.getRExpression() instanceof PsiReferenceExpression value
+                && value.resolve() == method.getParameterList().getParameters()[0];
+    }
+
+    private boolean isGeneratedLombokAccessor(PsiMethod method, boolean getter) {
+        PsiClass owner = method.getContainingClass();
+        if (owner == null) return false;
+        String methodName = method.getName();
+        String property = getter ? methodName.startsWith("get") ? methodName.substring(3)
+                : methodName.startsWith("is") ? methodName.substring(2) : "" : methodName.substring(3);
+        if (property.isEmpty()) return false;
+        property = java.beans.Introspector.decapitalize(property);
+        PsiField field = owner.findFieldByName(property, false);
+        if (field == null) return false;
+        return hasAnyAnnotation(owner, "Data", "Value", "Getter", "Setter")
+                || hasAnyAnnotation(field, "Getter", "Setter");
     }
 
     int lineOf(PsiElement element) {
@@ -538,6 +622,7 @@ public final class GraphAnalyzer {
     }
 
     private String classKind(PsiClass psiClass) {
+        if (hasAnyAnnotation(psiClass, "Entity", "MappedSuperclass", "Embeddable", "Document")) return "Entity";
         if (hasAnnotation(psiClass, "RestController") || hasAnnotation(psiClass, "Controller")) return "Controller";
         if (hasAnnotation(psiClass, "FeignClient") || hasAnnotation(psiClass, "HttpExchange")) return "Remote Service";
         if (hasAnnotation(psiClass, "Service")) return "Service";
@@ -547,6 +632,54 @@ public final class GraphAnalyzer {
         if (psiClass.isInterface()) return "Interface";
         if (psiClass.isEnum()) return "Enum";
         if (psiClass.isRecord()) return "Record";
+        if (isDataCarrierClass(psiClass)) return "Data";
         return "Class";
+    }
+
+    private boolean isDataCarrierClass(PsiClass psiClass) {
+        PsiField[] fields = Arrays.stream(psiClass.getFields())
+                .filter(field -> !field.hasModifierProperty(PsiModifier.STATIC))
+                .toArray(PsiField[]::new);
+        if (fields.length == 0) return false;
+        boolean lombokData = hasAnyAnnotation(psiClass, "Data", "Value", "Getter", "Setter");
+        boolean modelName = Objects.toString(psiClass.getName(), "")
+                .matches(".*(Entity|DTO|Dto|VO|Vo|PO|Po|DO|Do|History|Request|Response|Model)$");
+        if (!lombokData && !modelName) return false;
+        for (PsiMethod method : psiClass.getMethods()) {
+            if (method.getContainingClass() != psiClass) continue;
+            if (method.isConstructor()) {
+                PsiCodeBlock body = method.getBody();
+                if (body == null || body.getStatements().length == 0 || method.getTextOffset() < 0) continue;
+                return false;
+            }
+            if (isDataObjectMethod(method)) continue;
+            if (isSimpleDataAccessor(method, fields, lombokData)) continue;
+            return false;
+        }
+        return true;
+    }
+
+    private boolean isDataObjectMethod(PsiMethod method) {
+        if (!Set.of("equals", "hashCode", "toString", "canEqual").contains(method.getName())) return false;
+        return method.getTextOffset() < 0 || hasAnyAnnotation(method.getContainingClass(), "Data", "Value");
+    }
+
+    private boolean isSimpleDataAccessor(PsiMethod method, PsiField[] fields, boolean lombokData) {
+        String name = method.getName();
+        boolean getter = isBeanAccessorCall(name, 0);
+        boolean setter = isBeanAccessorCall(name, 1);
+        if (!getter && !setter) return false;
+        String property = java.beans.Introspector.decapitalize(getter
+                ? name.startsWith("get") ? name.substring(3) : name.substring(2) : name.substring(3));
+        String propertyName = property;
+        if (Arrays.stream(fields).noneMatch(field -> field.getName().equals(propertyName))) return false;
+        if (method.getBody() == null || method.getTextOffset() < 0) return lombokData || isGeneratedLombokAccessor(method, getter);
+        if (getter) {
+            PsiStatement[] statements = method.getBody().getStatements();
+            return statements.length == 1 && statements[0] instanceof PsiReturnStatement returned
+                    && returned.getReturnValue() instanceof PsiReferenceExpression reference
+                    && reference.resolve() instanceof PsiField field && field.getName().equals(property);
+        }
+        return hasOnlyFieldAssignment(method.getBody(), method);
     }
 }
